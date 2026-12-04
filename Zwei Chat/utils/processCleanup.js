@@ -93,17 +93,94 @@ async function safeDestroyClient(client, label = "unknown", timeoutMs = 8000) {
   }
 }
 
-function killOrphanedChromiumProcesses() {
-  if (process.platform !== "win32") return;
-  const currentPid = process.pid;
-  try {
-    execSync(`taskkill /F /T /PID ${currentPid} 2>nul`, {
-      stdio: "ignore",
-      timeout: 5000,
-    });
-  } catch (e) {
-    // Ignora
+async function findChromePidsUnderBaseDirs(baseDirs = []) {
+  if (process.platform !== "win32" || !Array.isArray(baseDirs) || baseDirs.length === 0) {
+    return [];
   }
+
+  const normalizedBases = baseDirs
+    .filter(Boolean)
+    .map((dir) => normalizeWinPath(dir));
+
+  if (normalizedBases.length === 0) return [];
+
+  const psScript = [
+    "Get-CimInstance Win32_Process -Filter \"Name = 'chrome.exe'\" |",
+    "Where-Object { $_.CommandLine -and $_.CommandLine -like '*--user-data-dir=*' } |",
+    "ForEach-Object { \"$($_.ProcessId)|$($_.CommandLine)\" }",
+  ].join(" ");
+
+  try {
+    const { stdout } = await execFileAsync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", psScript],
+      { timeout: 6000, windowsHide: true }
+    );
+
+    const pids = [];
+    const lines = (stdout || "").split(/\r?\n/);
+    for (const line of lines) {
+      const sepIdx = line.indexOf("|");
+      if (sepIdx <= 0) continue;
+
+      const pid = Number.parseInt(line.slice(0, sepIdx).trim(), 10);
+      const cmdLine = line.slice(sepIdx + 1);
+      const argDir = extractUserDataDirFromCommandLine(cmdLine);
+
+      if (!Number.isInteger(pid) || pid <= 0 || !argDir) continue;
+      const argNorm = normalizeWinPath(argDir);
+      const matchesZweiSession = normalizedBases.some(
+        (base) => argNorm === base || argNorm.startsWith(`${base}\\`) || argNorm.startsWith(`${base}/`)
+      );
+
+      if (matchesZweiSession) {
+        pids.push(pid);
+      }
+    }
+    return pids;
+  } catch (e) {
+    console.warn(`⚠️ Falha ao consultar processos Chrome do Zwei Chat: ${e.message}`);
+    return [];
+  }
+}
+
+/**
+ * Encerra apenas processos chrome.exe órfãos associados às pastas de sessão do Zwei Chat.
+ * IMPORTANTE: Nunca encerra process.pid (Electron), preservando o encerramento gracioso
+ * e permitindo que autoUpdater.quitAndInstall() inicie o instalador NSIS sem interrupções.
+ */
+async function killOrphanedChromiumProcesses(customBaseDirs = null) {
+  if (process.platform !== "win32") return [];
+
+  let baseDirs = Array.isArray(customBaseDirs) ? customBaseDirs : null;
+  if (!baseDirs) {
+    try {
+      const pathHelper = require("./pathHelper");
+      baseDirs = [
+        pathHelper.getSessionPath(),
+        pathHelper.getUserDataPath("whatsapp-sessions-deejay"),
+        pathHelper.getUserDataPath("whatsapp-sessions-drone"),
+      ];
+    } catch (e) {
+      baseDirs = [];
+    }
+  }
+
+  const pids = await findChromePidsUnderBaseDirs(baseDirs);
+  const killed = [];
+  for (const pid of pids) {
+    if (pid === process.pid) continue;
+    if (isProcessRunning(pid)) {
+      killProcessTree(pid, "Chrome órfão Zwei Chat");
+      killed.push(pid);
+    }
+  }
+
+  if (killed.length > 0) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+
+  return killed;
 }
 
 function extractUserDataDirFromCommandLine(commandLine) {
@@ -226,6 +303,7 @@ async function cleanupBaseSessionsLocks(baseSessionsPath, label = "service") {
 module.exports = {
   safeDestroyClient,
   killOrphanedChromiumProcesses,
+  findChromePidsUnderBaseDirs,
   ensureSessionUnlocked,
   cleanupBaseSessionsLocks,
 };

@@ -5,12 +5,17 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder",
-    "dist:win": "electron-builder --win",
+    "dist": "electron-builder --publish never",
+    "dist:win": "electron-builder --win --publish never",
+    "release": "node scripts/publishRelease.js",
+    "release:rollback": "node scripts/publishRelease.js --rollback",
+    "release:status": "node scripts/publishRelease.js --status",
+    "test:updater": "node tests/updater.test.js",
     "postinstall": "electron-builder install-app-deps"
   },
   "dependencies": {
     "electron-log": "^5.4.3",
+    "electron-updater": "^6.8.11",
     "firebase": "^12.17.1",
     "puppeteer": "^24.15.0",
     "qrcode": "^1.5.4",
@@ -31,6 +36,14 @@
     "directories": {
       "output": "dist"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "ItMeMario",
+        "repo": "zwei-chat-releases",
+        "releaseType": "release"
+      }
+    ],
     "files": [
       "**/*",
       "!node_modules/.cache/**/*",
@@ -41,8 +54,13 @@
       "!.wwebjs_cache/**/*",
       "!scratch/**/*",
       "!scripts/**/*",
+      "!tests/**/*",
+      "!docs/**/*",
+      "!.env*",
       "!serviceAccountKey*.json",
       "!firestore.rules",
+      "!firebase.json",
+      "!.firebaserc",
       "!*.log",
       "!.git/**/*",
       "!.gitignore",

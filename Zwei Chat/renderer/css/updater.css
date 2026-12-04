@@ -1,0 +1,615 @@
+/* renderer/css/updater.css */
+
+/* ==========================================================================
+   Pílula / Botão de Atualização Disponível na Sidebar
+   ========================================================================== */
+.sidebar-update-pill {
+  display: none;
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(18, 202, 98, 0.45);
+  background: linear-gradient(135deg, rgba(18, 202, 98, 0.18), rgba(0, 101, 91, 0.25));
+  color: #ecfdf5;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-shadow: 0 4px 18px rgba(18, 202, 98, 0.2);
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  animation: updatePillPulse 2.4s ease-in-out infinite;
+}
+
+.sidebar-update-pill.visible {
+  display: flex;
+}
+
+.sidebar-update-pill.mandatory {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.22), rgba(217, 119, 6, 0.25));
+  color: #fef3c7;
+  box-shadow: 0 4px 18px rgba(245, 158, 11, 0.25);
+}
+
+.sidebar-update-pill:hover {
+  transform: translateY(-1px);
+  border-color: var(--primary-hover);
+  box-shadow: 0 6px 22px rgba(18, 202, 98, 0.35);
+}
+
+.sidebar-update-pill-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  text-align: left;
+}
+
+.sidebar-update-pill-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-update-pill-cta {
+  flex-shrink: 0;
+  background: rgba(18, 202, 98, 0.9);
+  color: #04130c;
+  padding: 3px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.sidebar-update-pill.mandatory .sidebar-update-pill-cta {
+  background: #f59e0b;
+  color: #1f1302;
+}
+
+@keyframes updatePillPulse {
+  0%, 100% {
+    box-shadow: 0 4px 16px rgba(18, 202, 98, 0.18);
+  }
+  50% {
+    box-shadow: 0 4px 24px rgba(18, 202, 98, 0.42);
+  }
+}
+
+/* ==========================================================================
+   Rodapé Dinâmico da Sidebar com Versão e Botão de Checagem
+   ========================================================================== */
+.sidebar-version-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.sidebar-version-footer .footer-text {
+  margin-top: 0;
+  font-size: 11.5px;
+  color: var(--text-dark);
+}
+
+.btn-check-updates {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 12px;
+  transition: all 0.2s ease;
+  flex-shrink: 0;
+}
+
+.btn-check-updates:hover:not(:disabled) {
+  background: rgba(18, 202, 98, 0.14);
+  border-color: rgba(18, 202, 98, 0.35);
+  color: var(--primary-hover);
+}
+
+.btn-check-updates:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-check-updates.spinning span {
+  display: inline-block;
+  animation: spin 1s linear infinite;
+}
+
+/* ==========================================================================
+   Overlay / Modal de Atualização em 1 Clique (Opcional e Obrigatória)
+   ========================================================================== */
+.update-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  background: rgba(4, 9, 7, 0.84);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.28s ease;
+}
+
+.update-overlay.visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.update-card {
+  width: 100%;
+  max-width: 520px;
+  background: rgba(13, 22, 19, 0.94);
+  border: 1px solid rgba(18, 202, 98, 0.28);
+  border-radius: 22px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 42px rgba(18, 202, 98, 0.14);
+  padding: 26px 26px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  position: relative;
+  overflow: hidden;
+  transform: scale(0.95) translateY(10px);
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.update-overlay.visible .update-card {
+  transform: scale(1) translateY(0);
+}
+
+.update-overlay.mandatory-mode .update-card {
+  border-color: rgba(245, 158, 11, 0.45);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78), 0 0 42px rgba(245, 158, 11, 0.16);
+}
+
+.update-close-btn {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  font-size: 14px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s ease;
+}
+
+.update-close-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-main);
+}
+
+.update-close-btn.hidden {
+  display: none;
+}
+
+.update-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 32px;
+}
+
+.update-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  background: rgba(18, 202, 98, 0.15);
+  color: #34d399;
+  border: 1px solid rgba(18, 202, 98, 0.35);
+}
+
+.update-badge.mandatory {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.update-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-main);
+  line-height: 1.25;
+}
+
+.update-version-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.update-version-chip {
+  font-family: 'Fira Code', monospace;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-main);
+}
+
+.update-version-chip.target {
+  background: rgba(18, 202, 98, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(18, 202, 98, 0.32);
+}
+
+/* Notas da versão */
+.update-notes-box {
+  background: rgba(6, 12, 10, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 12px;
+  padding: 12px 14px;
+  max-height: 165px;
+  overflow-y: auto;
+}
+
+.update-notes-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  margin-bottom: 8px;
+}
+
+.update-notes-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-notes-list li {
+  position: relative;
+  padding-left: 16px;
+  font-size: 13px;
+  color: #e5e7eb;
+  line-height: 1.4;
+}
+
+.update-notes-list li::before {
+  content: "•";
+  position: absolute;
+  left: 3px;
+  color: var(--primary);
+  font-weight: 700;
+}
+
+/* Selo de Garantia Zero Perda de Dados */
+.update-safety-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(16, 185, 129, 0.09);
+  border: 1px solid rgba(16, 185, 129, 0.24);
+  font-size: 12.5px;
+  color: #d1fae5;
+  line-height: 1.4;
+}
+
+.update-safety-icon {
+  font-size: 16px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+/* Alerta condicional de automação ativa */
+.update-active-work-warning {
+  display: none;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  font-size: 12.5px;
+  color: #fef3c7;
+  line-height: 1.4;
+}
+
+.update-active-work-warning.visible {
+  display: flex;
+}
+
+/* Seção de Progresso (Fases 1 -> 4) */
+.update-progress-section {
+  display: none;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 14px;
+  background: rgba(6, 12, 10, 0.72);
+  border: 1px solid rgba(18, 202, 98, 0.22);
+}
+
+.update-progress-section.visible {
+  display: flex;
+}
+
+.update-steps-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.update-step-pill {
+  text-align: center;
+  padding: 6px 4px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-dark);
+  border: 1px solid transparent;
+  transition: all 0.25s ease;
+}
+
+.update-step-pill.active {
+  background: rgba(18, 202, 98, 0.18);
+  color: #6ee7b7;
+  border-color: rgba(18, 202, 98, 0.45);
+}
+
+.update-step-pill.done {
+  background: rgba(16, 185, 129, 0.12);
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.28);
+}
+
+.update-progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #12ca62, #34d399);
+  box-shadow: 0 0 14px rgba(18, 202, 98, 0.55);
+  transition: width 0.25s ease;
+}
+
+.update-progress-fill.indeterminate {
+  width: 100%;
+  background: linear-gradient(
+    90deg,
+    rgba(18, 202, 98, 0.25) 0%,
+    #12ca62 50%,
+    rgba(18, 202, 98, 0.25) 100%
+  );
+  background-size: 200% 100%;
+  animation: updateShimmer 1.3s linear infinite;
+}
+
+@keyframes updateShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.update-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.update-progress-status {
+  color: var(--text-main);
+  font-weight: 500;
+}
+
+.update-progress-bytes {
+  font-family: 'Fira Code', monospace;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* Caixa de erro amigável */
+.update-error-box {
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(239, 68, 68, 0.11);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  color: #fecaca;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.update-error-box.visible {
+  display: flex;
+}
+
+.update-fallback-link {
+  background: transparent;
+  border: none;
+  color: #93c5fd;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+  width: fit-content;
+  padding: 0;
+}
+
+.update-fallback-link:hover {
+  color: #bfdbfe;
+}
+
+/* Rodapé de botões */
+.update-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.update-btn-primary {
+  flex: 1;
+  font-family: inherit;
+  font-size: 14.5px;
+  font-weight: 700;
+  padding: 13px 18px;
+  border-radius: 12px;
+  border: none;
+  cursor: pointer;
+  color: #03150b;
+  background: linear-gradient(135deg, #12ca62, #22e077);
+  box-shadow: 0 6px 20px rgba(18, 202, 98, 0.35);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.2s ease;
+}
+
+.update-btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 26px rgba(18, 202, 98, 0.5);
+}
+
+.update-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.update-btn-secondary {
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 13px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.update-btn-secondary:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-main);
+}
+
+.update-btn-secondary.hidden {
+  display: none;
+}
+
+/* ==========================================================================
+   Toast Flutuante (Pós-Atualização e Feedback de Checagem Manual)
+   ========================================================================== */
+.update-toast {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 9400;
+  max-width: 390px;
+  background: rgba(13, 24, 20, 0.96);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(18, 202, 98, 0.42);
+  border-radius: 16px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 24px rgba(18, 202, 98, 0.18);
+  padding: 14px 16px;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  opacity: 0;
+  transform: translateY(16px);
+  pointer-events: none;
+  transition: opacity 0.3s ease, transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.update-toast.visible {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.update-toast-icon {
+  font-size: 20px;
+  line-height: 1;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.update-toast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.update-toast-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #ecfdf5;
+}
+
+.update-toast-text {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.update-toast-close {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 14px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+
+.update-toast-close:hover {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.08);
+}

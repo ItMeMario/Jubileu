@@ -5,6 +5,7 @@ const FlowHandlers = require("./ipc/flowHandlers");
 const DeeJayHandlers = require("./ipc/deeJayHandlers");
 const DroneHandlers = require("./ipc/droneHandlers");
 const AuthHandlers = require("./ipc/authHandlers");
+const UpdateHandlers = require("./ipc/updateHandlers");
 
 class IPCManager {
   constructor() {
@@ -14,6 +15,7 @@ class IPCManager {
       deejay: null,
       drone: null,
       auth: null,
+      update: null,
     };
   }
 
@@ -24,6 +26,7 @@ class IPCManager {
       this.handlers.deejay = new DeeJayHandlers(modules.windowManager);
       this.handlers.drone = new DroneHandlers(modules.windowManager);
       this.handlers.auth = new AuthHandlers(modules.windowManager);
+      this.handlers.update = new UpdateHandlers(modules.windowManager);
 
       // Registra os handlers
       Object.values(this.handlers).forEach(handler => {

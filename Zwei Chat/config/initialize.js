@@ -3,6 +3,8 @@ const fs = require("fs").promises;
 const path = require("path");
 const sqlite3 = require("sqlite3").verbose();
 const { debug } = require("../services/debugService");
+const { runMigrations, dbRun } = require("./migrations");
+const backupService = require("../services/backupService");
 
 // Função para detectar se está empacotado e obter caminhos corretos
 function getAppPaths() {
@@ -195,10 +197,40 @@ async function initializeDatabase() {
                             return reject(err);
                           }
 
-                          db.close((closeErr) => {
-                            if (closeErr) reject(closeErr);
-                            else resolve(DATABASE_PATH);
-                          });
+                          // Executa migrações versionadas de schema (com backup pré-migração se houver evolução)
+                          let migrationBackupDir = null;
+                          runMigrations(db, {
+                            onBeforeMigrate: async ({ fromSchema, toSchema }) => {
+                              await dbRun(db, "PRAGMA wal_checkpoint(TRUNCATE);");
+                              const snap = await backupService.createPreMigrationBackup(fromSchema, toSchema);
+                              migrationBackupDir = snap.backupDir;
+                            },
+                          })
+                            .then((migrationResult) => {
+                              if (migrationResult.applied.length > 0) {
+                                console.log(
+                                  `📦 Schema SQLite atualizado: v${migrationResult.previousVersion} → v${migrationResult.currentVersion}`
+                                );
+                              }
+                              db.close((closeErr) => {
+                                if (closeErr) reject(closeErr);
+                                else resolve(DATABASE_PATH);
+                              });
+                            })
+                            .catch((migrationErr) => {
+                              console.error("❌ Erro ao executar migrações SQLite:", migrationErr);
+                              db.close(async () => {
+                                if (migrationBackupDir) {
+                                  try {
+                                    await backupService.restoreFromBackup(migrationBackupDir);
+                                    console.log("♻️ Banco restaurado do backup pré-migração após falha.");
+                                  } catch (restoreErr) {
+                                    console.error("❌ Falha ao restaurar backup pré-migração:", restoreErr.message);
+                                  }
+                                }
+                                reject(migrationErr);
+                              });
+                            });
                         });
                       });
                     });
@@ -213,9 +245,36 @@ async function initializeDatabase() {
   });
 }
 
+function getCurrentAppVersionSafe() {
+  try {
+    const { app } = require("electron");
+    if (app && typeof app.getVersion === "function") {
+      return app.getVersion();
+    }
+  } catch (e) {}
+  try {
+    const pkg = require("../package.json");
+    return pkg.version || null;
+  } catch (e) {
+    return null;
+  }
+}
+
 async function initializeAllConfigs() {
   console.log("🚀 Inicializando configurações do Zwei Chat...");
   await ensureDirectories();
+
+  // Verifica integridade do banco e realiza auto-recuperação se necessário (pós-update)
+  try {
+    const currentVersion = getCurrentAppVersionSafe();
+    const recoveryResult = await backupService.verifyAndRecoverOnStartup(currentVersion);
+    if (recoveryResult && recoveryResult.recovered) {
+      console.log(`♻️ Auto-recuperação pós-atualização concluída a partir de: ${recoveryResult.recoveredFromDir}`);
+    }
+  } catch (recoveryErr) {
+    console.error("⚠️ Aviso na verificação/auto-recuperação inicial:", recoveryErr.message);
+  }
+
   await initializeDatabase();
   console.log("✅ Configurações e diretórios do Zwei Chat inicializados com sucesso.");
   return { success: 1, errors: 0 };

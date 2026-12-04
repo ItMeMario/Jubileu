@@ -162,4 +162,19 @@ contextBridge.exposeInMainWorld("authAPI", {
     }
 });
 
+contextBridge.exposeInMainWorld("updateAPI", {
+    getState: () => ipcRenderer.invoke("update:get-state"),
+    checkForUpdates: () => ipcRenderer.invoke("update:check"),
+    startOneClickUpdate: () => ipcRenderer.invoke("update:start-one-click"),
+    cancelUpdate: () => ipcRenderer.invoke("update:cancel"),
+    openFallbackDownload: () => ipcRenderer.invoke("update:open-fallback"),
+    ackPostUpdateNotice: () => ipcRenderer.invoke("update:ack-post-update"),
+    onStateChanged: (callback) => {
+        ipcRenderer.on("update:state-changed", (event, data) => callback(data));
+    },
+    removeListeners: () => {
+        ipcRenderer.removeAllListeners("update:state-changed");
+    }
+});
+
 console.log("🔧 Preload do Zwei Chat carregado com sucesso!");

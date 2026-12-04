@@ -54,5 +54,22 @@ service cloud.firestore {
       // Exclusão bloqueada para clientes
       allow delete: if false;
     }
+
+    // ==========================================
+    // Regras do Sistema de Atualizações em Nuvem
+    // ==========================================
+    match /app_config/{docId} {
+      // Clientes autenticados podem ler (get) metadados de atualização (ex.: app_config/updates)
+      allow get: if isAuthenticated();
+
+      // Listagem e qualquer escrita são bloqueadas para clientes (apenas Admin SDK publica)
+      allow list, create, update, delete: if false;
+    }
+
+    match /app_releases/{version} {
+      // Histórico de versões legível individualmente por clientes autenticados; escrita exclusiva Admin SDK
+      allow get: if isAuthenticated();
+      allow list, create, update, delete: if false;
+    }
   }
 }

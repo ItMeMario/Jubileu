@@ -22,6 +22,7 @@ class ConsoleRedirect {
       const logFile = path.join(logsDir, "main.log");
       // Abre em modo append
       logStream = fs.createWriteStream(logFile, { flags: "a" });
+      ConsoleRedirect.logStream = logStream;
       originalLog(`📂 Logs físicos configurados em: ${logFile}`);
     } catch (e) {
       originalError("⚠️ Falha ao inicializar o logger em arquivo:", e);
@@ -103,6 +104,36 @@ class ConsoleRedirect {
     console.log(
       "🔧 Console redirect configurado - logs aparecerão nas DevTools e em main.log"
     );
+  }
+
+  static close() {
+    return new Promise((resolve) => {
+      const stream = ConsoleRedirect.logStream;
+      if (!stream || stream.destroyed || stream.writableEnded) {
+        ConsoleRedirect.logStream = null;
+        return resolve();
+      }
+
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          ConsoleRedirect.logStream = null;
+          resolve();
+        }
+      };
+
+      const timer = setTimeout(done, 1000);
+      try {
+        stream.end(() => {
+          clearTimeout(timer);
+          done();
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        done();
+      }
+    });
   }
 
   static disable() {

@@ -86,6 +86,16 @@ if (!gotTheLock) {
           this.moduleLoader.getModule("client")
         );
 
+        // Inicializa o serviço de Atualização em 1 Clique sincronizado em nuvem (Firestore + GitHub Releases)
+        console.log("☁️ Inicializando UpdateService...");
+        const updateService = require("./services/updateService");
+        await updateService.initialize({
+          windowManager: this.windowManager,
+          appLifecycle: this.appLifecycle,
+          authService,
+          clientModule: this.moduleLoader.getModule("client"),
+        });
+
         // Configura handlers de sinal para terminação abrupta
         this.setupSignalHandlers();
 

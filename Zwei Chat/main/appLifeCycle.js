@@ -1,5 +1,6 @@
 // main/appLifeCycle.js
 const { app } = require("electron");
+const ConsoleRedirect = require("./consoleRedirect");
 
 class AppLifecycle {
   constructor() {
@@ -7,6 +8,7 @@ class AppLifecycle {
     this.client = null;
     this.isCleaningUp = false;
     this.isCleanedUp = false;
+    this.isUpdating = false;
   }
 
   setup(windowManager, client = null) {
@@ -20,7 +22,7 @@ class AppLifecycle {
 
   setupActivateHandler() {
     app.on("activate", () => {
-      if (this.windowManager) {
+      if (this.windowManager && !this.isUpdating) {
         this.windowManager.recreateMainWindow();
       }
     });
@@ -28,6 +30,9 @@ class AppLifecycle {
 
   setupWindowAllClosedHandler() {
     app.on("window-all-closed", () => {
+      if (this.isUpdating) {
+        return;
+      }
       if (process.platform !== "darwin") {
         app.quit();
       }
@@ -36,6 +41,7 @@ class AppLifecycle {
 
   setupBeforeQuitHandler() {
     app.on("before-quit", async (event) => {
+      // Se já finalizou cleanup (ex.: fluxo prepareForUpdate() antes de quitAndInstall), libera saída imediata
       if (this.isCleanedUp) {
         return;
       }
@@ -47,13 +53,15 @@ class AppLifecycle {
 
       event.preventDefault();
 
-      await this.cleanup();
+      await this.cleanup({ closeLogs: true });
       this.isCleanedUp = true;
       app.quit();
     });
   }
 
-  async cleanup() {
+  async cleanup(options = {}) {
+    const { closeLogs = false } = options;
+
     if (this.isCleaningUp) {
       console.log("⏳ Cleanup já em andamento...");
       return;
@@ -104,27 +112,63 @@ class AppLifecycle {
 
       const timeoutPromise = new Promise((resolve) => {
         setTimeout(() => {
-          console.warn("⚠️ Cleanup atingiu tempo limite (10s). Forçando encerramento.");
-          resolve(); 
+          console.warn("⚠️ Cleanup atingiu tempo limite (10s). Prosseguindo com etapas finais.");
+          resolve();
         }, 10000);
       });
 
       await Promise.race([Promise.allSettled(cleanupTasks), timeoutPromise]);
 
-      // Mata processos filhos órfãos (Chromium)
+      // Mata apenas processos Chrome órfãos pertencentes às sessões do Zwei Chat (nunca mata o Electron)
       try {
         const { killOrphanedChromiumProcesses } = require("../utils/processCleanup");
-        killOrphanedChromiumProcesses();
+        const killedPids = await killOrphanedChromiumProcesses();
+        if (killedPids.length > 0) {
+          console.log(`🔪 ${killedPids.length} processo(s) Chrome órfão(s) encerrado(s).`);
+        }
       } catch (e) {
-        // Silêncio
+        console.warn("⚠️ Aviso ao verificar processos Chrome órfãos:", e.message);
+      }
+
+      // Consolida WAL do SQLite e fecha conexão com integridade garantida
+      try {
+        const db = require("../config/db");
+        if (db && typeof db.checkpointAndClose === "function") {
+          await db.checkpointAndClose();
+        }
+      } catch (dbErr) {
+        console.warn("⚠️ Aviso ao consolidar e fechar SQLite:", dbErr.message);
       }
 
       console.log("✅ Cleanup do Zwei Chat concluído");
+
+      if (closeLogs) {
+        await ConsoleRedirect.close();
+      }
     } catch (error) {
       console.error("❌ Erro durante cleanup:", error.message);
     } finally {
       this.isCleaningUp = false;
     }
+  }
+
+  /**
+   * Prepara o processo principal para uma atualização silenciosa (quitAndInstall):
+   * 1. Encerra WhatsApp/DeeJay/Drone + Chrome órfãos
+   * 2. Faz checkpoint WAL e fecha o SQLite (pronto para backup atômico sem locks)
+   * 3. Marca isCleanedUp = true para não bloquear o before-quit disparado pelo electron-updater
+   */
+  async prepareForUpdate() {
+    this.isUpdating = true;
+    await this.cleanup({ closeLogs: false });
+    this.isCleanedUp = true;
+  }
+
+  /**
+   * Fecha o stream de log imediatamente antes de chamar autoUpdater.quitAndInstall()
+   */
+  async closeLogsForUpdate() {
+    await ConsoleRedirect.close();
   }
 
   async forceQuit() {
