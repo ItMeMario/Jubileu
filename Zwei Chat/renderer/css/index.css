@@ -83,6 +83,24 @@ body {
   justify-content: space-between;
   overflow-y: auto;
   overflow-x: hidden;
+  min-height: 0;
+}
+
+.sidebar::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sidebar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sidebar::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 3px;
+}
+
+.sidebar::-webkit-scrollbar-thumb:hover {
+  background: rgba(18, 202, 98, 0.45);
 }
 
 .brand-section {
@@ -320,6 +338,8 @@ body {
 .main-panel {
   display: grid;
   grid-template-rows: auto 1fr;
+  min-height: 0;
+  min-width: 0;
 }
 
 .panel-header {
@@ -380,10 +400,12 @@ body {
   flex-direction: column;
   overflow: hidden;
   height: 100%;
+  min-height: 0;
 }
 
 .terminal-scroll {
   flex-grow: 1;
+  min-height: 0;
   overflow-y: auto;
   font-family: 'Fira Code', monospace;
   font-size: 11px;
@@ -540,6 +562,7 @@ body {
 .tab-content {
   display: none;
   height: 100%;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -698,8 +721,9 @@ body {
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   display: flex;
-  align-items: center;
   justify-content: center;
+  padding: 20px;
+  overflow-y: auto;
   z-index: 9999;
   animation: fadeInModal 0.2s ease-out;
 }
@@ -711,6 +735,10 @@ body {
   padding: 28px;
   width: 90%;
   max-width: 400px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  margin: auto;
+  flex-shrink: 0;
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6), 0 0 20px var(--border-glow);
   transform: scale(0.95);
   animation: scaleUpModal 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;

@@ -5,6 +5,7 @@
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-height: 0;
   padding: clamp(10px, 1.5vh, 24px) clamp(14px, 2vw, 32px);
   overflow: hidden;
   gap: clamp(10px, 1.2vh, 20px);
@@ -21,6 +22,7 @@
   padding: clamp(10px, 1.2vh, 16px) clamp(12px, 1.5vw, 24px);
   gap: clamp(10px, 1vw, 20px);
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .deejay-controls-panel .control-col {
@@ -127,12 +129,13 @@
 .deejay-section.deejay-instances-section {
   height: var(--dj-instances-height, 58%);
   min-height: 120px;
+  max-height: calc(100% - 175px);
   flex-shrink: 0;
 }
 
 .deejay-section.deejay-messages-section {
   flex-grow: 1;
-  min-height: 120px;
+  min-height: 155px;
   /* Sem max-height rígido: pode ser expandido conforme o usuário redimensiona */
 }
 
@@ -148,6 +151,7 @@
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
+  flex-shrink: 0;
   gap: 8px;
   margin-bottom: 12px;
 }
@@ -170,7 +174,8 @@
   grid-template-columns: repeat(auto-fill, minmax(clamp(190px, 18vw, 240px), 1fr));
   gap: 14px;
   overflow-y: auto;
-  flex-grow: 1;
+  flex: 1 1 0;
+  min-height: 0;
   padding-right: 4px;
   align-content: start;
 }
@@ -337,6 +342,7 @@
   display: flex;
   gap: 10px;
   margin-bottom: 12px;
+  flex-shrink: 0;
 }
 
 .dj-message-input-group input,
@@ -351,8 +357,31 @@
   font-size: 13px;
   outline: none;
   transition: all 0.2s;
+}
+
+.dj-message-input-group textarea {
   resize: vertical;
   min-height: 60px;
+  max-height: clamp(72px, 22vh, 180px);
+  overflow-y: auto;
+}
+
+.dj-message-input-group textarea::-webkit-scrollbar {
+  width: 6px;
+}
+
+.dj-message-input-group textarea::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.15);
+  border-radius: 3px;
+}
+
+.dj-message-input-group textarea::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 3px;
+}
+
+.dj-message-input-group textarea::-webkit-scrollbar-thumb:hover {
+  background: rgba(18, 202, 98, 0.5);
 }
 
 .dj-message-input-group input:focus,
@@ -363,7 +392,8 @@
 
 .dj-messages-list-wrapper {
   overflow-y: auto;
-  flex-grow: 1;
+  flex: 1 1 0;
+  min-height: 0;
   padding-right: 4px;
 }
 
@@ -403,6 +433,7 @@
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
+  flex-shrink: 0;
   gap: 10px;
   font-size: 13px;
   color: var(--text-main);
@@ -457,11 +488,13 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-shrink: 0;
   margin-bottom: 12px;
 }
 
 .dj-logs-container {
-  flex-grow: 1;
+  flex: 1 1 0;
+  min-height: 0;
   background: rgba(0, 0, 0, 0.15);
   border: 1px solid var(--border-color);
   border-radius: 12px;
@@ -542,8 +575,37 @@
 
 /* Fallback de altura reduzida para a aba Dee Jay */
 @media (max-height: 700px) {
-  .deejay-controls-panel { padding: 8px 12px; }
-  .deejay-section.deejay-messages-section { max-height: 130px; }
+  .deejay-workspace {
+    padding: 8px 14px;
+    gap: 8px;
+  }
+  .deejay-controls-panel {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .deejay-section.glass-panel {
+    padding: 8px 12px;
+  }
+  .deejay-section .section-header {
+    margin-bottom: 6px;
+  }
+  .deejay-section.deejay-instances-section {
+    height: var(--dj-instances-height, 40%);
+    min-height: 90px;
+    max-height: calc(100% - 175px);
+  }
+  .deejay-section.deejay-messages-section {
+    min-height: 155px;
+  }
+  .dj-message-input-group {
+    margin-bottom: 6px;
+  }
+  .dj-message-input-group textarea {
+    height: 44px;
+    min-height: 44px;
+    max-height: 96px;
+    padding: 6px 10px;
+  }
   .dj-placeholder { padding: 15px 10px; }
 }
 

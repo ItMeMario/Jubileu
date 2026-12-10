@@ -2,6 +2,7 @@
 .flow-view {
   display: none;
   height: 100%;
+  min-height: 0;
   flex-direction: column;
   padding: 24px 32px;
   overflow: hidden;
@@ -30,6 +31,7 @@
 
 .flows-scroll-container {
   flex-grow: 1;
+  min-height: 0;
   overflow-y: auto;
   padding-right: 8px;
 }

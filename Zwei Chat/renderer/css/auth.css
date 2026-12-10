@@ -10,11 +10,20 @@
   -webkit-backdrop-filter: blur(25px);
   display: flex;
   justify-content: center;
-  align-items: center;
   padding: 20px;
+  overflow-y: auto;
   opacity: 1;
   visibility: visible;
   transition: opacity 0.4s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.4s ease;
+}
+
+.auth-overlay::-webkit-scrollbar {
+  width: 6px;
+}
+
+.auth-overlay::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 3px;
 }
 
 .auth-overlay.hidden {
@@ -27,6 +36,8 @@
 .auth-card {
   width: 100%;
   max-width: 480px;
+  margin: auto;
+  flex-shrink: 0;
   background: rgba(13, 22, 19, 0.85);
   backdrop-filter: blur(30px);
   -webkit-backdrop-filter: blur(30px);

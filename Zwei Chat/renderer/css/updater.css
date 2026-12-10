@@ -139,13 +139,22 @@
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   display: flex;
-  align-items: center;
   justify-content: center;
   padding: 20px;
+  overflow-y: auto;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
   transition: opacity 0.28s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.28s ease;
+}
+
+.update-overlay::-webkit-scrollbar {
+  width: 6px;
+}
+
+.update-overlay::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 3px;
 }
 
 .update-overlay.visible {
@@ -157,6 +166,8 @@
 .update-card {
   width: 100%;
   max-width: 520px;
+  margin: auto;
+  flex-shrink: 0;
   background: rgba(13, 22, 19, 0.94);
   border: 1px solid rgba(18, 202, 98, 0.28);
   border-radius: 22px;
