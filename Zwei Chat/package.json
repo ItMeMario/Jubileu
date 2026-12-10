@@ -1,6 +1,6 @@
 {
   "name": "zwei-chat",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Versão lite e independente do bot de WhatsApp Jubileu",
   "main": "main.js",
   "scripts": {
