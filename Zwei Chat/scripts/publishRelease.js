@@ -268,25 +268,35 @@ async function githubApiRequest(url, { method = "GET", token, headers = {}, body
 }
 
 async function ensureGitHubRepoHasInitialCommit({ owner, repo, token }) {
-  const repoInfo = await githubApiRequest(`https://api.github.com/repos/${owner}/${repo}`, { token });
-  if (repoInfo && repoInfo.size === 0) {
-    console.log(`📄 [GitHub] Repositório ${owner}/${repo} está vazio. Criando README.md inicial para habilitar Releases...`);
-    const readmeContent = Buffer.from(
-      `# Zwei Chat — Releases\n\nRepositório oficial de distribuição de binários e atualizações automáticas do **Zwei Chat**.\n`,
-      "utf-8"
-    ).toString("base64");
-
-    await githubApiRequest(`https://api.github.com/repos/${owner}/${repo}/contents/README.md`, {
-      method: "PUT",
-      token,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message: "chore: inicializar repositório de releases do Zwei Chat",
-        content: readmeContent,
-      }),
-    });
-    console.log("✅ [GitHub] README.md inicial criado com sucesso.");
+  // Nota: a API do GitHub reporta repo.size em KB arredondado (pode ser 0 mesmo com README.md existente).
+  // Por isso verificamos diretamente a existência de commits (409 = repositório vazio).
+  try {
+    const commits = await githubApiRequest(`https://api.github.com/repos/${owner}/${repo}/commits?per_page=1`, { token });
+    if (Array.isArray(commits) && commits.length > 0) {
+      return;
+    }
+  } catch (err) {
+    if (!String(err.message || "").includes("(409)")) {
+      throw err;
+    }
   }
+
+  console.log(`📄 [GitHub] Repositório ${owner}/${repo} está vazio. Criando README.md inicial para habilitar Releases...`);
+  const readmeContent = Buffer.from(
+    `# Zwei Chat — Releases\n\nRepositório oficial de distribuição de binários e atualizações automáticas do **Zwei Chat**.\n`,
+    "utf-8"
+  ).toString("base64");
+
+  await githubApiRequest(`https://api.github.com/repos/${owner}/${repo}/contents/README.md`, {
+    method: "PUT",
+    token,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      message: "chore: inicializar repositório de releases do Zwei Chat",
+      content: readmeContent,
+    }),
+  });
+  console.log("✅ [GitHub] README.md inicial criado com sucesso.");
 }
 
 async function publishToGitHubReleases({ owner, repo, token, version, title, notes, artifacts }) {
