@@ -147,6 +147,11 @@
 
 /* Lista de Contatos */
 .contacts-list-wrapper {
+  margin-top: 14px;
+  flex: 1;
+  min-height: 220px;
+  max-height: clamp(280px, 58vh, 580px);
+  overflow-y: auto;
   background: rgba(10, 13, 20, 0.6);
   border-radius: var(--radius-md);
   border: 1px solid var(--border-color);
@@ -182,6 +187,7 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-shrink: 0;
   padding: 10px 12px;
   background: rgba(22, 27, 38, 0.6);
   border: 1px solid rgba(255, 255, 255, 0.05);
@@ -322,8 +328,8 @@
   font-size: 12px;
   color: #c9d1d9;
   flex: 1;
-  min-height: 380px;
-  max-height: 540px;
+  min-height: clamp(240px, 42vh, 380px);
+  max-height: clamp(320px, 58vh, 540px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;

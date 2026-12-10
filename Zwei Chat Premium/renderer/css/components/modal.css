@@ -10,8 +10,9 @@
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   display: flex;
-  align-items: center;
   justify-content: center;
+  padding: 20px;
+  overflow-y: auto;
   z-index: 10000;
   animation: fadeInModal 0.2s ease-out;
 }
@@ -22,7 +23,11 @@
   border-radius: var(--radius-lg);
   padding: 26px 28px;
   width: 90%;
-  max-width: 440px;
+  max-width: 480px;
+  max-height: calc(100vh - 48px);
+  margin: auto;
+  flex-shrink: 0;
+  overflow: hidden;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6), 0 0 24px rgba(37, 211, 102, 0.1);
   transform: scale(0.95);
   animation: scaleUpModal 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
@@ -41,6 +46,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .modal-content p {
@@ -50,6 +56,9 @@
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 4px;
 }
 
 .modal-buttons {
@@ -57,10 +66,12 @@
   justify-content: flex-end;
   gap: 10px;
   margin-top: 8px;
+  flex-shrink: 0;
 }
 
 .modal-content .prompt-input {
   width: 100%;
+  flex-shrink: 0;
   background: var(--bg-input);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);

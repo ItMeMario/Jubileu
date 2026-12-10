@@ -2,6 +2,8 @@
 
 .table-container {
   overflow-x: auto;
+  overflow-y: auto;
+  max-height: clamp(240px, calc(100vh - 300px), 620px);
   border-radius: var(--radius-md);
   border: 1px solid var(--border-color);
 }
@@ -14,7 +16,10 @@ table {
 }
 
 th {
-  background: rgba(255, 255, 255, 0.03);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #141926;
   padding: 14px 18px;
   color: var(--text-muted);
   font-weight: 600;
