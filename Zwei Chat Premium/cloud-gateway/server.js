@@ -516,6 +516,12 @@ class CloudGatewayService extends EventEmitter {
   async start() {
     if (this.isRunning) return;
 
+    // Sincroniza parâmetros recarregados pós-app.whenReady() do metaConfig
+    const liveCfg = metaConfig.getConfig();
+    if (liveCfg.verifyToken) this.verifyToken = liveCfg.verifyToken;
+    if (liveCfg.appId) this.appId = liveCfg.appId;
+    if (liveCfg.appSecret) this.appSecret = liveCfg.appSecret;
+
     botIntegrationService.initialize();
 
     const alreadyActive = await this.isPortAlreadyActive();

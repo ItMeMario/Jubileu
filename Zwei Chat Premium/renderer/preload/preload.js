@@ -192,5 +192,19 @@ contextBridge.exposeInMainWorld("zweiPremiumApi", {
     ipcRenderer.on("tunnel:url-changed", subscription);
     return () => ipcRenderer.removeListener("tunnel:url-changed", subscription);
   },
+
+  // 10. Sistema de Atualização em 1 Clique Sincronizado em Nuvem
+  getAppVersion: () => ipcRenderer.invoke("app:get-version"),
+  getUpdateState: () => ipcRenderer.invoke("update:get-state"),
+  checkForUpdates: () => ipcRenderer.invoke("update:check"),
+  startOneClickUpdate: () => ipcRenderer.invoke("update:start-one-click"),
+  cancelUpdate: () => ipcRenderer.invoke("update:cancel"),
+  openUpdateFallback: () => ipcRenderer.invoke("update:open-fallback"),
+  ackPostUpdateNotice: () => ipcRenderer.invoke("update:ack-post-update"),
+  onUpdateStateChanged: (callback) => {
+    const subscription = (_event, data) => callback(data);
+    ipcRenderer.on("update:state-changed", subscription);
+    return () => ipcRenderer.removeListener("update:state-changed", subscription);
+  },
 });
 

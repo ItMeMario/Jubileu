@@ -49,9 +49,15 @@ export async function refreshAccountHealth(api) {
 
         dashQualityRating.innerHTML = `<span class="status-pill ${pillClass}"><span class="status-dot"></span> ${escapeHtml(rating)}</span>`;
       }
+    } else if (health && health.hasSavedCredentials && health.transientError) {
+      if (dashConnStatus) {
+        dashConnStatus.innerHTML = '<span class="status-pill status-yellow"><span class="status-dot"></span> Reconectando...</span>';
+      }
     } else {
       if (dashConnStatus) {
-        dashConnStatus.innerHTML = '<span class="status-pill status-red"><span class="status-dot"></span> Desconectado</span>';
+        dashConnStatus.innerHTML = health?.authExpired
+          ? '<span class="status-pill status-red"><span class="status-dot"></span> Sessão Expirada</span>'
+          : '<span class="status-pill status-red"><span class="status-dot"></span> Desconectado</span>';
       }
     }
   } catch (error) {

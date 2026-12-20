@@ -16,16 +16,71 @@ class CryptoStorageService {
   }
 
   /**
-   * Verifica se o safeStorage nativo do Electron (Windows DPAPI / Keychain) está pronto para uso
+   * Verifica se o safeStorage nativo do Electron (Windows DPAPI / Keychain) está pronto para uso.
+   * No Windows, safeStorage só fica realmente operacional após app.whenReady().
    * @returns {boolean}
    */
   isSafeStorageAvailable() {
-    return !!(
-      electron &&
-      electron.safeStorage &&
-      typeof electron.safeStorage.isEncryptionAvailable === "function" &&
-      electron.safeStorage.isEncryptionAvailable()
-    );
+    if (!electron || !electron.safeStorage) return false;
+    if (
+      electron.app &&
+      typeof electron.app.isReady === "function" &&
+      !electron.app.isReady()
+    ) {
+      return false;
+    }
+    try {
+      return (
+        typeof electron.safeStorage.isEncryptionAvailable === "function" &&
+        electron.safeStorage.isEncryptionAvailable()
+      );
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  /**
+   * Descriptografa uma credencial informando se a descriptografia precisou ser adiada
+   * por o safeStorage do Electron ainda não estar pronto (antes de app.whenReady()).
+   * @param {string} cipherText
+   * @returns {{ value: string, deferred: boolean, failed: boolean }}
+   */
+  decryptWithStatus(cipherText) {
+    if (!cipherText || typeof cipherText !== "string") {
+      return { value: "", deferred: false, failed: false };
+    }
+
+    if (!this.isEncrypted(cipherText)) {
+      return { value: cipherText, deferred: false, failed: false };
+    }
+
+    // Caso 1: Criptografia via safeStorage nativo do Electron (DPAPI / Keychain)
+    if (cipherText.startsWith(this.prefixDpapi)) {
+      if (!this.isSafeStorageAvailable()) {
+        return { value: "", deferred: true, failed: false };
+      }
+
+      try {
+        const base64Data = cipherText.slice(this.prefixDpapi.length);
+        const buffer = Buffer.from(base64Data, "base64");
+        return {
+          value: electron.safeStorage.decryptString(buffer),
+          deferred: false,
+          failed: false,
+        };
+      } catch (err) {
+        console.error("Falha ao descriptografar token com safeStorage:", err.message);
+        return { value: "", deferred: false, failed: true };
+      }
+    }
+
+    // Caso 2: Criptografia via AES-256-GCM
+    if (cipherText.startsWith(this.prefixAes)) {
+      const value = this._decryptAes(cipherText);
+      return { value, deferred: false, failed: !value };
+    }
+
+    return { value: cipherText, deferred: false, failed: false };
   }
 
   /**
@@ -62,37 +117,13 @@ class CryptoStorageService {
    * @returns {string} Texto original em claro
    */
   decrypt(cipherText) {
-    if (!cipherText || typeof cipherText !== "string") return "";
-
-    // Se não tiver prefixo de criptografia, assume formato legado em texto puro (compatibilidade reversa)
-    if (!this.isEncrypted(cipherText)) {
-      return cipherText;
+    const res = this.decryptWithStatus(cipherText);
+    if (res.deferred) {
+      console.warn(
+        "safeStorage ainda não está pronto neste momento (pré-app.whenReady); descriptografia será retomada após a inicialização."
+      );
     }
-
-    // Caso 1: Criptografia via safeStorage nativo do Electron
-    if (cipherText.startsWith(this.prefixDpapi)) {
-      if (this.isSafeStorageAvailable()) {
-        try {
-          const base64Data = cipherText.slice(this.prefixDpapi.length);
-          const buffer = Buffer.from(base64Data, "base64");
-          return electron.safeStorage.decryptString(buffer);
-        } catch (err) {
-          console.error("Falha ao descriptografar token com safeStorage:", err.message);
-          return "";
-        }
-      } else {
-        // Se chamado fora do Electron (ex: scripts avulsos), avisa e não quebra
-        console.warn("safeStorage não está disponível neste processo.");
-        return "";
-      }
-    }
-
-    // Caso 2: Criptografia via AES-256-GCM
-    if (cipherText.startsWith(this.prefixAes)) {
-      return this._decryptAes(cipherText);
-    }
-
-    return cipherText;
+    return res.value;
   }
 
   /**

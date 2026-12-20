@@ -139,6 +139,14 @@ class FirebaseService {
           this.tenantId = newTenantId;
           syncService.setTenantId(newTenantId);
         }
+        if (user) {
+          try {
+            const updateService = require("./updateService");
+            if (updateService && typeof updateService.startCloudSync === "function") {
+              updateService.startCloudSync();
+            }
+          } catch (_e) {}
+        }
       });
 
       // Executa autenticação inicial segura

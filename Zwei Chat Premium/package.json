@@ -1,6 +1,6 @@
 {
   "name": "zwei-chat-premium",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Zwei Chat Premium - Versão Corporativa com Meta WhatsApp Cloud API e Firebase",
   "main": "main.js",
   "scripts": {
@@ -16,14 +16,20 @@
     "test:xss": "node tests/xssSecurity.test.js",
     "test:tunnel": "node tests/tunnelWatchdogSecurity.test.js",
     "test:profile": "node tests/metaProfile.test.js",
-    "dist": "npm run build:obfuscate && electron-builder",
-    "dist:win": "npm run build:obfuscate && electron-builder --win",
+    "test:persistence": "node tests/sessionPersistence.test.js",
+    "test:updater": "node tests/updater.test.js",
+    "dist": "npm run build:obfuscate && electron-builder --publish never",
+    "dist:win": "npm run build:obfuscate && electron-builder --win --publish never",
+    "release": "node scripts/publishRelease.js",
+    "release:rollback": "node scripts/publishRelease.js --rollback",
+    "release:status": "node scripts/publishRelease.js --status",
     "postinstall": "electron-builder install-app-deps"
   },
   "dependencies": {
     "axios": "^1.7.9",
     "dotenv": "^16.4.7",
     "electron-log": "^5.4.3",
+    "electron-updater": "^6.8.11",
     "firebase": "^12.17.1",
     "sqlite3": "^5.1.7",
     "untun": "^0.2.2"
@@ -43,6 +49,14 @@
     "directories": {
       "output": "dist"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "ItMeMario",
+        "repo": "zwei-chat-premium-releases",
+        "releaseType": "release"
+      }
+    ],
     "files": [
       {
         "from": "build-protected",

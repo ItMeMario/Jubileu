@@ -18,6 +18,7 @@
 @import url('components/simulator.css');
 @import url('components/modal.css');
 @import url('components/toast.css');
+@import url('components/updater.css');
 
 /* 4. Módulos Específicos */
 @import url('modules/flows.css');

@@ -15,6 +15,7 @@ scratch/
 .env.*
 .env.local
 !.env.example
+!.env.release.example
 serviceAccountKey*.json
 *firebase-config.json
 *.pem

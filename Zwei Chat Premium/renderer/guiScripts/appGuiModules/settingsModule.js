@@ -84,6 +84,30 @@ export async function loadConfigForm(api) {
           displayPhoneNumber: data.displayPhoneNumber || "",
         });
       }
+    } else if (health && health.hasSavedCredentials && health.transientError) {
+      // Credenciais existem e estão preservadas, mas houve falha temporária de rede/Meta:
+      // NÃO retorna ao onboarding para evitar dar a impressão de desconexão
+      if (viewDisconnected) viewDisconnected.style.display = "none";
+      if (viewConnected) viewConnected.style.display = "block";
+
+      if (settingsQuickStatus) {
+        settingsQuickStatus.className = "status-pill status-yellow";
+        settingsQuickStatus.innerHTML = '<span class="status-dot"></span> Sem resposta da Meta';
+      }
+
+      if (connVerifiedName) {
+        connVerifiedName.textContent = health.data?.verifiedName || "Conta vinculada (aguardando rede)";
+      }
+      if (connDisplayPhone) {
+        connDisplayPhone.textContent = health.data?.displayPhoneNumber || "Credenciais preservadas";
+      }
+      if (connPhoneId) {
+        connPhoneId.textContent = `ID do Telefone: ${config?.phoneNumberId || "-"}`;
+      }
+      if (connQualityRating) {
+        connQualityRating.innerHTML =
+          '<span class="status-pill status-yellow"><span class="status-dot"></span> RECONECTANDO</span>';
+      }
     } else {
       // Exibe card de Onboarding e oculta Conectado
       if (viewDisconnected) viewDisconnected.style.display = "block";
@@ -91,7 +115,9 @@ export async function loadConfigForm(api) {
 
       if (settingsQuickStatus) {
         settingsQuickStatus.className = "status-pill status-red";
-        settingsQuickStatus.innerHTML = '<span class="status-dot"></span> Desconectado';
+        settingsQuickStatus.innerHTML = health?.authExpired
+          ? '<span class="status-dot"></span> Sessão Expirada'
+          : '<span class="status-dot"></span> Desconectado';
       }
 
       if (businessProfileController) {

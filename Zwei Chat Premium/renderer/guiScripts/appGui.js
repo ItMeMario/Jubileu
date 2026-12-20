@@ -16,6 +16,7 @@ import {
 import { initFlows, loadFlowsList } from "./appGuiModules/flowsModule.js";
 import { initTunnelModule } from "./appGuiModules/tunnelModule.js";
 import { initConversations, loadConversationsList } from "./appGuiModules/conversationsModule.js";
+import { initUpdater } from "./appGuiModules/updaterModule.js";
 
 document.addEventListener("DOMContentLoaded", async () => {
   console.log("⚡ Inicializando interface modular do Zwei Chat Premium...");
@@ -74,6 +75,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Conversas & Atendimento Humano (Takeover)
   initConversations(api);
+
+  // Sistema de Atualização em 1 Clique Sincronizado em Nuvem
+  initUpdater(api);
 
   // ==========================================
   // 2. CARREGAMENTO INICIAL DOS DADOS

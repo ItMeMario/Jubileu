@@ -6,6 +6,7 @@ const path = require("path");
 const log = require("electron-log");
 
 // Serviços do Backend Premium
+const { storagePaths } = require("./services/storagePaths");
 const metaConfig = require("./config/metaConfig");
 const { metaApiClient } = require("./client/metaApiClient");
 const { metaAccountService } = require("./services/metaAccountService");
@@ -25,6 +26,7 @@ const { firebaseService } = require("./services/firebaseService");
 const { cloudGatewayService, tunnelWatchdogService } = require("./cloud-gateway/server");
 const { rateLimiterService } = require("./services/rateLimiterService");
 const { conversationService } = require("./services/conversationService");
+const updateService = require("./services/updateService");
 
 let mainWindow = null;
 
@@ -415,6 +417,15 @@ function registerIpcHandlers() {
   ipcMain.handle("sync:get-conversations", () => {
     return conversationService.getAllConversations();
   });
+
+  // 12. Sistema de Atualização em 1 Clique Sincronizado em Nuvem
+  ipcMain.handle("app:get-version", () => app.getVersion());
+  ipcMain.handle("update:get-state", () => updateService.getState());
+  ipcMain.handle("update:check", async () => updateService.checkForUpdates({ silent: false }));
+  ipcMain.handle("update:start-one-click", async () => updateService.startOneClickUpdate());
+  ipcMain.handle("update:cancel", () => updateService.cancelUpdate());
+  ipcMain.handle("update:open-fallback", async () => updateService.openFallbackDownload());
+  ipcMain.handle("update:ack-post-update", () => updateService.acknowledgePostUpdateNotice());
 }
 
 /**
@@ -560,6 +571,18 @@ function setupEventForwarding() {
 app.whenReady().then(async () => {
   log.info("🚀 Iniciando Zwei Chat Premium...");
 
+  // 🛡️ Garante diretórios de persistência e descriptografa credenciais salvas (DPAPI)
+  // agora que o Electron safeStorage está oficialmente pronto após app.whenReady()
+  try {
+    storagePaths.initialize();
+    const reloadInfo = metaConfig.reloadFromDisk();
+    log.info(
+      `🔐 Credenciais carregadas pós-ready: hasCredentials=${reloadInfo.hasCredentials}, restoredFromBackup=${reloadInfo.restoredFromBackup}, envPath=${reloadInfo.envPath}`
+    );
+  } catch (cfgErr) {
+    log.error("⚠️ Erro ao recarregar credenciais salvas pós-ready:", cfgErr.message);
+  }
+
   registerIpcHandlers();
   setupEventForwarding();
   createWindow();
@@ -569,6 +592,21 @@ app.whenReady().then(async () => {
     await firebaseService.initialize();
     botIntegrationService.initialize();
     await metaAccountService.checkConnectionStatus();
+
+    // Inicializa sistema de atualização em 1 clique sincronizado em nuvem (Firestore + GitHub Releases)
+    await updateService.initialize({
+      getMainWindow: () => mainWindow,
+      prepareForUpdate: async () => {
+        try {
+          if (metaBroadcastService && typeof metaBroadcastService.pause === "function") {
+            metaBroadcastService.pause();
+          }
+        } catch (_e) {}
+        tunnelWatchdogService.stop();
+        rateLimiterService.destroy();
+        await cloudGatewayService.stop();
+      },
+    });
 
     // Consulta periódica do tier da conta para ajuste adaptativo de vazão (a cada 30 min)
     rateLimiterService.startTierAutoRefresh(async () => {
@@ -605,6 +643,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", async () => {
+  updateService.shutdown();
   tunnelWatchdogService.stop();
   rateLimiterService.destroy();
   await cloudGatewayService.stop();

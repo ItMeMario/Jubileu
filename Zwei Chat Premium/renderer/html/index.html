@@ -68,6 +68,23 @@
             <span class="slider"></span>
           </label>
         </div>
+
+        <!-- Pílula de Atualização Disponível (1 Clique) -->
+        <button id="sidebar-update-pill" class="sidebar-update-pill" type="button" title="Clique para atualizar o Zwei Chat Premium">
+          <span class="sidebar-update-pill-left">
+            <span>⬆️</span>
+            <span id="sidebar-update-pill-text" class="sidebar-update-pill-text">Nova versão disponível</span>
+          </span>
+          <span id="sidebar-update-pill-cta" class="sidebar-update-pill-cta">Atualizar</span>
+        </button>
+
+        <!-- Rodapé com Versão e Botão de Atualização do Sistema -->
+        <div class="sidebar-version-footer">
+          <p id="app-version-label" class="footer-text">Zwei Chat Premium v1.0.1</p>
+          <button id="btn-check-updates" class="btn-check-updates" type="button" title="Verificar atualizações do sistema na nuvem" aria-label="Verificar atualizações do sistema">
+            <span>🔄</span>
+          </button>
+        </div>
       </div>
     </aside>
 
@@ -75,6 +92,82 @@
     <main class="main-content" id="main-content">
       <!-- As abas (dashboard, templates, broadcast, flows, settings) são carregadas dinamicamente a partir de tabs/ -->
     </main>
+  </div>
+
+  <!-- MODAL / OVERLAY DE ATUALIZAÇÃO EM 1 CLIQUE -->
+  <div id="update-overlay" class="update-overlay" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+    <div class="update-card">
+      <button id="btn-update-close" class="update-close-btn" type="button" title="Fechar" aria-label="Fechar janela de atualização">✕</button>
+
+      <div class="update-header">
+        <span id="update-badge" class="update-badge">✨ Nova Atualização Sincronizada</span>
+        <h2 id="update-modal-title" class="update-title">Nova versão disponível</h2>
+        <div class="update-version-row">
+          <span id="update-current-version" class="update-version-chip">v1.0.1</span>
+          <span>→</span>
+          <span id="update-target-version" class="update-version-chip target">v1.0.2</span>
+        </div>
+      </div>
+
+      <div class="update-notes-box">
+        <div class="update-notes-label">Novidades desta versão</div>
+        <ul id="update-notes-list" class="update-notes-list"></ul>
+      </div>
+
+      <div class="update-safety-banner">
+        <span class="update-safety-icon">🛡️</span>
+        <span>
+          <strong>Zero perda de dados:</strong> sua conexão oficial do WhatsApp, fluxos, campanhas, conversas e configurações são preservados com backup automático antes da instalação.
+        </span>
+      </div>
+
+      <div id="update-active-work-warning" class="update-active-work-warning">
+        <span>⚠️</span>
+        <span id="update-active-work-text"></span>
+      </div>
+
+      <div id="update-progress-section" class="update-progress-section">
+        <div class="update-steps-row">
+          <div id="update-step-download" class="update-step-pill">1. Baixar</div>
+          <div id="update-step-verify" class="update-step-pill">2. Validar</div>
+          <div id="update-step-backup" class="update-step-pill">3. Backup</div>
+          <div id="update-step-install" class="update-step-pill">4. Instalar</div>
+        </div>
+        <div class="update-progress-track">
+          <div id="update-progress-fill" class="update-progress-fill"></div>
+        </div>
+        <div class="update-progress-meta">
+          <span id="update-progress-status" class="update-progress-status">Preparando...</span>
+          <span id="update-progress-bytes" class="update-progress-bytes"></span>
+        </div>
+      </div>
+
+      <div id="update-error-box" class="update-error-box">
+        <span id="update-error-text"></span>
+        <button id="btn-update-fallback" class="update-fallback-link" type="button">
+          Abrir página segura de download manual ↗
+        </button>
+      </div>
+
+      <div class="update-actions">
+        <button id="btn-update-now" class="update-btn-primary" type="button">
+          ⚡ Atualizar Agora
+        </button>
+        <button id="btn-update-later" class="update-btn-secondary" type="button">
+          Mais tarde
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Flutuante do Updater -->
+  <div id="update-toast" class="update-toast" role="status" aria-live="polite">
+    <span id="update-toast-icon" class="update-toast-icon">🎉</span>
+    <div class="update-toast-body">
+      <div id="update-toast-title" class="update-toast-title"></div>
+      <div id="update-toast-text" class="update-toast-text"></div>
+    </div>
+    <button id="btn-update-toast-close" class="update-toast-close" type="button" aria-label="Fechar aviso">✕</button>
   </div>
 
   <script type="module" src="../guiScripts/utils/confirmModal.js"></script>

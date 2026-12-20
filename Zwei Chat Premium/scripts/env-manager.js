@@ -98,12 +98,48 @@ function switchEnv(target) {
     process.exit(1);
   }
 
-  const content = fs.readFileSync(sourceFile, "utf-8");
+  const resetCredentials = process.argv.includes("--reset");
+  const currentParams = readEnvParams(envFile) || {};
+  const targetParams = readEnvParams(sourceFile) || {};
+
+  // Preserva credenciais da conta conectada se o ambiente de destino usar o mesmo META_APP_ID
+  // (evita que 'npm run start:prod' ou 'npm run env:prod' apague o número vinculado)
+  const sameAppId =
+    currentParams.META_APP_ID &&
+    targetParams.META_APP_ID &&
+    currentParams.META_APP_ID === targetParams.META_APP_ID;
+
+  const preservedKeys = ["META_PHONE_NUMBER_ID", "META_WABA_ID", "META_ACCESS_TOKEN"];
+  let preservedCount = 0;
+
+  let content = fs.readFileSync(sourceFile, "utf-8");
+
+  if (!resetCredentials && sameAppId) {
+    const lines = content.split(/\r?\n/).map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) return line;
+      const eqIdx = line.indexOf("=");
+      if (eqIdx === -1) return line;
+      const key = line.slice(0, eqIdx).trim();
+      const targetVal = line.slice(eqIdx + 1).trim();
+
+      if (preservedKeys.includes(key) && !targetVal && currentParams[key]) {
+        preservedCount++;
+        return `${key}=${currentParams[key]}`;
+      }
+      return line;
+    });
+    content = lines.join("\n");
+  }
+
   const banner = `# ===================================================\n# AMBIENTE ATIVO: ${label.toUpperCase()}\n# Alternado via scripts/env-manager.js em ${new Date().toLocaleString("pt-BR")}\n# ===================================================\n\n`;
 
   fs.writeFileSync(envFile, banner + content, "utf-8");
 
   console.log(`\n✅ Ambiente alterado com sucesso para: [${label}]!`);
+  if (preservedCount > 0) {
+    console.log(`🔒 ${preservedCount} credencial(is) da conta conectada preservada(s) (use --reset para limpar).`);
+  }
   console.log(`📄 Arquivo ativo: ${envFile}`);
   printStatus();
 }

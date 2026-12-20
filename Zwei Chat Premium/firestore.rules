@@ -94,6 +94,21 @@ service cloud.firestore {
     }
 
     // =======================================================
+    // 2B. SISTEMA DE ATUALIZAÇÕES EM NUVEM (ZWEI CHAT PREMIUM)
+    // =======================================================
+    match /app_config/{docId} {
+      // Clientes autenticados podem ler metadados de atualização (ex.: app_config/updates_premium)
+      allow get: if isAuthenticated();
+      // Listagem e qualquer escrita bloqueadas para clientes (apenas Admin SDK publica)
+      allow list, create, update, delete: if false;
+    }
+
+    match /app_releases_premium/{version} {
+      allow get: if isAuthenticated();
+      allow list, create, update, delete: if false;
+    }
+
+    // =======================================================
     // 3. REGRA PADRÃO DE NEGAÇÃO TOTAL (DEFAULT DENY)
     // =======================================================
     // Bloqueia rigorosamente qualquer acesso a coleções raiz não autorizadas (/messages, /conversations, etc.)
