@@ -99,19 +99,21 @@ class MetaOnboardingService {
 
     // Facebook Login for Business / Embedded Signup v4 (via Configuration ID):
     // Quando config_id é utilizado, as permissões e produtos já vêm vinculados à configuração no painel da Meta.
-    // Não se deve enviar 'scope' junto com 'config_id', nem forçar 'featureType' de Coexistence/v3 sem aprovação de Tech Provider.
+    // Na especificação v4, 'extras' é enviado vazio ({}) para o fluxo padrão (sem parâmetros legados v2/v3).
     if (configId) {
       url.searchParams.set("config_id", configId);
       url.searchParams.set("override_default_response_type", "true");
 
-      if (process.env.META_ENABLE_COEXISTENCE === "true") {
-        const extras = {
-          setup: {},
-          featureType: "whatsapp_business_app_onboarding",
-          version: "v4",
-        };
-        url.searchParams.set("extras", JSON.stringify(extras));
-      }
+      const extras =
+        process.env.META_ENABLE_COEXISTENCE === "true"
+          ? {
+              setup: {},
+              featureType: "whatsapp_business_app_onboarding",
+              version: "v4",
+            }
+          : {};
+
+      url.searchParams.set("extras", JSON.stringify(extras));
     } else {
       // Fallback OAuth tradicional quando não há Configuration ID definido
       url.searchParams.set(
@@ -316,8 +318,28 @@ class MetaOnboardingService {
   ) {
     console.log(`🔍 [WABA Discovery] Iniciando resolução de WABA e Telefone... (preResolvedWabaId: ${preResolvedWabaId || "nenhum"})`);
 
-    // Se o backend seguro já resolveu tanto o WABA ID quanto o Telefone, retorna direto
-    if (preResolvedWabaId && preResolvedPhone) {
+    // Se o backend seguro já resolveu tanto o WABA ID quanto o Telefone completo, retorna direto
+    if (preResolvedWabaId && preResolvedPhone && preResolvedPhone.id) {
+      if (!preResolvedPhone.display_phone_number && userAccessToken) {
+        try {
+          const config = metaConfig.getConfig();
+          const singlePhoneRes = await axios.get(
+            `${config.baseUrl}/${config.apiVersion}/${preResolvedPhone.id}`,
+            {
+              params: {
+                access_token: userAccessToken,
+                fields: "id,display_phone_number,verified_name,quality_rating,code_verification_status",
+              },
+              timeout: 10000,
+            }
+          );
+          if (singlePhoneRes.data && singlePhoneRes.data.id) {
+            preResolvedPhone = singlePhoneRes.data;
+          }
+        } catch (e) {
+          // Mantém o ID pré-resolvido mesmo se a consulta de detalhes adicionais falhar
+        }
+      }
       console.log(`✅ [WABA Discovery] Utilizando credenciais pré-resolvidas: WABA=${preResolvedWabaId}, Phone=${preResolvedPhone.id || preResolvedPhone.display_phone_number}`);
       return {
         wabaId: preResolvedWabaId,
@@ -353,19 +375,51 @@ class MetaOnboardingService {
         const granularScopes = debugRes.data?.data?.granular_scopes || [];
         console.log(`🔍 [WABA Discovery] debug_token granular_scopes:`, JSON.stringify(granularScopes.map(s => ({ scope: s.scope, targetsCount: s.target_ids?.length || 0 }))));
 
-        const targetScopeNames = [
+        const wabaScopeNames = [
           "whatsapp_business_management",
           "whatsapp_business_messaging",
-          "business_management",
         ];
 
-        for (const scopeName of targetScopeNames) {
+        for (const scopeName of wabaScopeNames) {
           const match = granularScopes.find((s) => s.scope === scopeName);
           if (match && Array.isArray(match.target_ids) && match.target_ids.length > 0) {
             wabaId = match.target_ids[0];
             discoveryMethod = `debug_token (${scopeName})`;
             console.log(`✅ [WABA Discovery] WABA ID encontrado via ${discoveryMethod}: ${wabaId}`);
             break;
+          }
+        }
+
+        // Se o debug_token trouxe IDs de Portfólio Empresarial em business_management (mas sem target_ids no escopo do WhatsApp),
+        // consulta diretamente as WABAs pertencentes a esses Business IDs
+        if (!wabaId) {
+          const bizScope = granularScopes.find((s) => s.scope === "business_management");
+          const bizIds = Array.isArray(bizScope?.target_ids) ? bizScope.target_ids : [];
+          for (const bizId of bizIds) {
+            try {
+              const ownedRes = await axios.get(
+                `${config.baseUrl}/${config.apiVersion}/${bizId}/owned_whatsapp_business_accounts`,
+                {
+                  params: {
+                    access_token: userAccessToken,
+                    fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status}",
+                  },
+                  timeout: 10000,
+                }
+              );
+              const ownedList = ownedRes.data?.data || [];
+              if (ownedList.length > 0) {
+                wabaId = ownedList[0].id;
+                discoveryMethod = `debug_token.business_owned (${bizId})`;
+                const phones = ownedList[0].phone_numbers?.data || [];
+                if (phones.length > 0) {
+                  discoveredPhone = phones.find((p) => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+                }
+                break;
+              }
+            } catch (bizOwnedErr) {
+              console.warn(`Aviso ao consultar owned WABAs do business ${bizId}:`, bizOwnedErr.message);
+            }
           }
         }
       } catch (debugErr) {

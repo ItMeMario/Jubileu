@@ -66,7 +66,8 @@ class OAuthDialogManager {
       };
 
       /**
-       * Injeta ouvinte de postMessage para capturar o evento WA_EMBEDDED_SIGNUP emitido pela Meta (v3/v4)
+       * Injeta ouvinte de postMessage (incluindo polyfill de window.opener para popups diretos no Electron)
+       * para capturar o evento WA_EMBEDDED_SIGNUP emitido pela Meta (v3/v4)
        */
       const injectMessageListener = () => {
         if (!authWindow || authWindow.isDestroyed()) return;
@@ -74,9 +75,9 @@ class OAuthDialogManager {
           (function() {
             if (window.__waEmbeddedListenerAttached) return;
             window.__waEmbeddedListenerAttached = true;
-            window.addEventListener('message', function(event) {
+
+            function handleEmbeddedPayload(raw) {
               try {
-                var raw = event.data;
                 var parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
                 if (
                   parsed &&
@@ -88,7 +89,32 @@ class OAuthDialogManager {
                   console.log('__WA_EMBEDDED_SIGNUP__:' + JSON.stringify(parsed));
                 }
               } catch(e) {}
+            }
+
+            window.addEventListener('message', function(event) {
+              handleEmbeddedPayload(event.data);
             });
+
+            // A Meta envia o postMessage do Embedded Signup para window.opener.postMessage.
+            // Como a BrowserWindow abre a URL diretamente (sem window.opener), criamos um proxy seguro.
+            try {
+              if (!window.opener) {
+                window.opener = {
+                  postMessage: function(data) {
+                    handleEmbeddedPayload(data);
+                    window.postMessage(data, '*');
+                  },
+                  closed: false
+                };
+              } else if (typeof window.opener.postMessage === 'function' && !window.opener.__waProxied) {
+                var origOpenerPost = window.opener.postMessage.bind(window.opener);
+                window.opener.postMessage = function(data, targetOrigin) {
+                  handleEmbeddedPayload(data);
+                  return origOpenerPost(data, targetOrigin || '*');
+                };
+                window.opener.__waProxied = true;
+              }
+            } catch(e) {}
           })();
         `;
         authWindow.webContents.executeJavaScript(script).catch(() => {});

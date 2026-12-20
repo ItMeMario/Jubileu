@@ -19,14 +19,19 @@ class MetaConfigManager {
     const rawAccessToken = process.env.META_ACCESS_TOKEN || "";
     const resolvedAppId = process.env.META_APP_ID || "1824502742321385";
     const defaultConfigId =
-      resolvedAppId === "1824502742321385" ? "2064216567567338" : "";
+      resolvedAppId === "1824502742321385" ? "4810652555845903" : "";
+    const envConfigId = (process.env.META_CONFIG_ID || "").trim();
+    const resolvedConfigId =
+      resolvedAppId === "1824502742321385" &&
+      (!envConfigId || envConfigId === "2064216567567338")
+        ? defaultConfigId
+        : process.env.META_CONFIG_ID !== undefined
+          ? envConfigId
+          : defaultConfigId;
 
     this.config = {
       appId: resolvedAppId,
-      configId:
-        process.env.META_CONFIG_ID !== undefined
-          ? process.env.META_CONFIG_ID
-          : defaultConfigId,
+      configId: resolvedConfigId,
       phoneNumberId: process.env.META_PHONE_NUMBER_ID || "",
       wabaId: process.env.META_WABA_ID || "",
       accessToken: cryptoStorageService.decrypt(rawAccessToken),

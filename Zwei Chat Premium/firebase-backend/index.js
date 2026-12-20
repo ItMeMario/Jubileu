@@ -488,18 +488,49 @@ async function handleOAuthExchangeRequest(req, res) {
         );
 
         const granularScopes = debugRes.data?.data?.granular_scopes || [];
-        const targetScopeNames = [
+        const wabaScopeNames = [
           "whatsapp_business_management",
           "whatsapp_business_messaging",
-          "business_management",
         ];
 
-        for (const scopeName of targetScopeNames) {
+        for (const scopeName of wabaScopeNames) {
           const match = granularScopes.find((s) => s.scope === scopeName);
           if (match && Array.isArray(match.target_ids) && match.target_ids.length > 0) {
             wabaId = match.target_ids[0];
             console.log(`✅ [Cloud OAuthExchange] WABA ID encontrado via debug_token (${scopeName}): ${wabaId}`);
             break;
+          }
+        }
+
+        // Se o debug_token trouxe Business IDs em business_management, consulta as WABAs desse portfólio
+        if (!wabaId) {
+          const bizScope = granularScopes.find((s) => s.scope === "business_management");
+          const bizIds = Array.isArray(bizScope?.target_ids) ? bizScope.target_ids : [];
+          for (const bizId of bizIds) {
+            try {
+              const ownedRes = await axios.get(
+                `https://graph.facebook.com/${apiVersion}/${bizId}/owned_whatsapp_business_accounts`,
+                {
+                  params: {
+                    access_token: userAccessToken,
+                    fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status}",
+                  },
+                  timeout: 10000,
+                }
+              );
+              const ownedList = ownedRes.data?.data || [];
+              if (ownedList.length > 0) {
+                wabaId = ownedList[0].id;
+                console.log(`✅ [Cloud OAuthExchange] WABA ID encontrado via business_management (${bizId}): ${wabaId}`);
+                const phones = ownedList[0].phone_numbers?.data || [];
+                if (phones.length > 0) {
+                  primaryPhone = phones.find((p) => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+                }
+                break;
+              }
+            } catch (bizOwnedErr) {
+              console.warn(`Aviso ao consultar WABAs do business ${bizId}:`, bizOwnedErr.message);
+            }
           }
         }
       } catch (debugErr) {
@@ -682,6 +713,27 @@ async function handleOAuthExchangeRequest(req, res) {
         }
       } catch (phoneErr) {
         console.warn("⚠️ [Cloud OAuthExchange] Aviso ao buscar dados do telefone no servidor:", phoneErr.response?.data?.error?.message || phoneErr.message);
+      }
+    }
+
+    // Fallback direto pelo Phone Number ID pré-resolvido do Embedded Signup caso a listagem da WABA não retorne
+    if (!primaryPhone && preResolvedPhoneId) {
+      try {
+        const singlePhoneRes = await axios.get(
+          `https://graph.facebook.com/${apiVersion}/${preResolvedPhoneId}`,
+          {
+            params: {
+              access_token: userAccessToken,
+              fields: "id,display_phone_number,verified_name,quality_rating,code_verification_status",
+            },
+            timeout: 10000,
+          }
+        );
+        if (singlePhoneRes.data && singlePhoneRes.data.id) {
+          primaryPhone = singlePhoneRes.data;
+        }
+      } catch (singleErr) {
+        primaryPhone = { id: String(preResolvedPhoneId).trim() };
       }
     }
 
