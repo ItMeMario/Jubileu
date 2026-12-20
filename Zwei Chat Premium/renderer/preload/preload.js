@@ -10,6 +10,11 @@ contextBridge.exposeInMainWorld("zweiPremiumApi", {
   testConnection: (config) => ipcRenderer.invoke("meta:test-connection", config),
   getAccountHealth: () => ipcRenderer.invoke("meta:get-account-health"),
 
+  // Perfil Comercial do WhatsApp Business
+  getBusinessProfile: (options) => ipcRenderer.invoke("meta:get-business-profile", options),
+  updateBusinessProfile: (profileData) => ipcRenderer.invoke("meta:update-business-profile", profileData),
+  uploadProfilePicture: (imagePayload) => ipcRenderer.invoke("meta:upload-profile-picture", imagePayload),
+
   // Onboarding Oficial Meta (Embedded Signup)
   getEmbeddedSignupUrl: () => ipcRenderer.invoke("meta:get-embedded-signup-url"),
   startEmbeddedSignup: () => ipcRenderer.invoke("meta:start-embedded-signup"),

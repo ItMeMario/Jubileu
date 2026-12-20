@@ -53,7 +53,20 @@ function parseMetaErrorMessage(errorResponse) {
     return "O número máximo de edições para este template foi atingido no período permitido pela Meta.";
   }
 
+  // Erros comuns em Resumable Upload / App ID divergente do Token
+  if (
+    /application.*does not match|validating application|invalid app id|app id/i.test(
+      `${message} ${userDetail}`
+    )
+  ) {
+    return "O Meta App ID configurado não corresponde ao aplicativo que emitiu o Token de Acesso. Verifique o campo 'Meta App ID' em Opções Avançadas & Suporte Técnico.";
+  }
+
   switch (code) {
+    case 131009:
+      return userDetail
+        ? `Um ou mais valores informados para o perfil comercial são inválidos: ${userDetail}`
+        : `Um ou mais valores informados são inválidos (${message}). Verifique os campos preenchidos.`;
     case 131047:
       return "Janela de atendimento de 24 horas expirada. Para iniciar uma conversa com este usuário, utilize um Message Template aprovado pela Meta.";
     case 131026:
@@ -69,12 +82,279 @@ function parseMetaErrorMessage(errorResponse) {
     case 100:
       return userDetail
         ? `Parâmetro inválido na requisição da Meta: ${userDetail}`
-        : `Parâmetro inválido na requisição da Meta (${message}). Verifique a formatação dos campos e componentes do template.`;
+        : `Parâmetro inválido na requisição da Meta (${message}). Verifique a formatação dos campos enviados.`;
     case 190:
-      return "Token de Acesso da Meta expirou ou é inválido. Gere um novo System User Token permanente no Gerenciador de Negócios.";
+      return "Token de Acesso da Meta expirou ou é inválido. Reconecte sua conta ou gere um novo System User Token permanente no Gerenciador de Negócios.";
     default:
       return `[Meta Error ${code}${subcode ? `:${subcode}` : ""}] ${userDetail || message}`;
   }
+}
+
+/**
+ * Limites oficiais da Meta WhatsApp Cloud API para o Perfil Comercial
+ */
+const BUSINESS_PROFILE_LIMITS = Object.freeze({
+  ABOUT_MIN: 1,
+  ABOUT_MAX: 139,
+  DESCRIPTION_MAX: 512,
+  ADDRESS_MAX: 256,
+  EMAIL_MAX: 128,
+  WEBSITES_MAX_COUNT: 2,
+  WEBSITE_MAX_LENGTH: 256,
+  PHOTO_MAX_BYTES: 5 * 1024 * 1024, // 5 MB
+});
+
+/**
+ * Campos suportados no endpoint GET /{phoneNumberId}/whatsapp_business_profile
+ */
+const BUSINESS_PROFILE_FIELDS =
+  "about,address,description,email,profile_picture_url,websites,vertical";
+
+/**
+ * Valores oficiais aceitos pela Meta para o campo `vertical` (categoria comercial)
+ */
+const VALID_BUSINESS_VERTICALS = Object.freeze([
+  "UNDEFINED",
+  "OTHER",
+  "AUTO",
+  "BEAUTY",
+  "APPAREL",
+  "EDU",
+  "ENTERTAIN",
+  "EVENT_PLAN",
+  "FINANCE",
+  "GROCERY",
+  "GOVT",
+  "HOTEL",
+  "HEALTH",
+  "NONPROFIT",
+  "PROF_SERVICES",
+  "RETAIL",
+  "TRAVEL",
+  "RESTAURANT",
+  "NOT_A_BIZ",
+  "ALCOHOL",
+  "ONLINE_GAMBLING",
+  "PHYSICAL_GAMBLING",
+  "OTC_DRUGS",
+  "MATRIMONY_SERVICE",
+]);
+
+/**
+ * Detecta o tipo MIME real de uma imagem (JPEG ou PNG) pela assinatura binária (magic bytes)
+ * @param {Buffer|Uint8Array} inputBuffer
+ * @returns {"image/jpeg"|"image/png"|null}
+ */
+function detectImageMimeFromBuffer(inputBuffer) {
+  if (!inputBuffer) return null;
+  const buf = Buffer.isBuffer(inputBuffer)
+    ? inputBuffer
+    : inputBuffer instanceof Uint8Array
+      ? Buffer.from(inputBuffer)
+      : null;
+
+  if (!buf || buf.length < 8) return null;
+
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return "image/jpeg";
+  }
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+
+  return null;
+}
+
+/**
+ * Valida e normaliza o payload para atualização do WhatsApp Business Profile
+ * @param {object} profileData
+ * @returns {{ valid: boolean, payload?: object, error?: string }}
+ */
+function validateBusinessProfilePayload(profileData) {
+  if (!profileData || typeof profileData !== "object") {
+    return { valid: false, error: "Dados do perfil comercial são obrigatórios." };
+  }
+
+  const payload = {
+    messaging_product: "whatsapp",
+  };
+
+  // Recado / Status fixo do perfil (1 a 139 chars; a Meta recusa string vazia quando enviado)
+  if (profileData.about !== undefined) {
+    const about = String(profileData.about ?? "")
+      .replace(/\r\n?/g, "\n")
+      .trim();
+
+    if (about.length < BUSINESS_PROFILE_LIMITS.ABOUT_MIN) {
+      return {
+        valid: false,
+        error:
+          "O campo Recado / Status do Perfil deve conter entre 1 e 139 caracteres (a Meta não permite deixá-lo vazio).",
+      };
+    }
+
+    if (about.length > BUSINESS_PROFILE_LIMITS.ABOUT_MAX) {
+      return {
+        valid: false,
+        error: `O campo Recado / Status do Perfil não pode exceder ${BUSINESS_PROFILE_LIMITS.ABOUT_MAX} caracteres (atual: ${about.length}).`,
+      };
+    }
+
+    payload.about = about;
+  }
+
+  // Descrição comercial (até 512 chars)
+  if (profileData.description !== undefined) {
+    const description = String(profileData.description ?? "")
+      .replace(/\r\n?/g, "\n")
+      .trim();
+
+    if (description.length > BUSINESS_PROFILE_LIMITS.DESCRIPTION_MAX) {
+      return {
+        valid: false,
+        error: `A descrição da empresa não pode exceder ${BUSINESS_PROFILE_LIMITS.DESCRIPTION_MAX} caracteres (atual: ${description.length}).`,
+      };
+    }
+
+    payload.description = description;
+  }
+
+  // Endereço físico (até 256 chars)
+  if (profileData.address !== undefined) {
+    const address = String(profileData.address ?? "")
+      .replace(/\r\n?/g, " ")
+      .trim();
+
+    if (address.length > BUSINESS_PROFILE_LIMITS.ADDRESS_MAX) {
+      return {
+        valid: false,
+        error: `O endereço comercial não pode exceder ${BUSINESS_PROFILE_LIMITS.ADDRESS_MAX} caracteres (atual: ${address.length}).`,
+      };
+    }
+
+    payload.address = address;
+  }
+
+  // E-mail comercial (até 128 chars; formato válido se preenchido)
+  if (profileData.email !== undefined) {
+    const email = String(profileData.email ?? "").trim();
+
+    if (email.length > BUSINESS_PROFILE_LIMITS.EMAIL_MAX) {
+      return {
+        valid: false,
+        error: `O e-mail comercial não pode exceder ${BUSINESS_PROFILE_LIMITS.EMAIL_MAX} caracteres.`,
+      };
+    }
+
+    if (email.length > 0 && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      return {
+        valid: false,
+        error: "O e-mail comercial informado não possui um formato válido (ex: contato@empresa.com.br).",
+      };
+    }
+
+    payload.email = email;
+  }
+
+  // Categoria comercial (vertical)
+  if (
+    profileData.vertical !== undefined &&
+    profileData.vertical !== null &&
+    String(profileData.vertical).trim() !== ""
+  ) {
+    const vertical = String(profileData.vertical).trim().toUpperCase();
+    if (!VALID_BUSINESS_VERTICALS.includes(vertical)) {
+      return {
+        valid: false,
+        error: `Categoria comercial inválida: '${vertical}'. Selecione uma categoria oficial da Meta.`,
+      };
+    }
+    payload.vertical = vertical;
+  }
+
+  // Websites (máximo 2 URLs iniciando com http:// ou https://)
+  if (profileData.websites !== undefined) {
+    if (!Array.isArray(profileData.websites)) {
+      return {
+        valid: false,
+        error: "O campo websites deve ser uma lista de URLs.",
+      };
+    }
+
+    const cleanWebsites = profileData.websites
+      .map((site) => String(site ?? "").trim())
+      .filter((site) => site.length > 0);
+
+    if (cleanWebsites.length > BUSINESS_PROFILE_LIMITS.WEBSITES_MAX_COUNT) {
+      return {
+        valid: false,
+        error: `A Meta permite no máximo ${BUSINESS_PROFILE_LIMITS.WEBSITES_MAX_COUNT} websites no perfil comercial.`,
+      };
+    }
+
+    for (const urlStr of cleanWebsites) {
+      if (urlStr.length > BUSINESS_PROFILE_LIMITS.WEBSITE_MAX_LENGTH) {
+        return {
+          valid: false,
+          error: `A URL '${urlStr.slice(0, 40)}...' excede o limite de ${BUSINESS_PROFILE_LIMITS.WEBSITE_MAX_LENGTH} caracteres.`,
+        };
+      }
+
+      if (!/^https?:\/\/.+/i.test(urlStr)) {
+        return {
+          valid: false,
+          error: `Website inválido: '${urlStr}'. Inclua o protocolo completo (ex: https://suaempresa.com.br).`,
+        };
+      }
+
+      try {
+        const parsed = new URL(urlStr);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+          return {
+            valid: false,
+            error: `Website inválido: '${urlStr}'. Apenas protocolos http:// ou https:// são aceitos.`,
+          };
+        }
+      } catch (_err) {
+        return {
+          valid: false,
+          error: `Website inválido: '${urlStr}'. Verifique a sintaxe do endereço informado.`,
+        };
+      }
+    }
+
+    payload.websites = cleanWebsites;
+  }
+
+  // Handle da foto de perfil gerado via Resumable Upload API
+  if (
+    profileData.profile_picture_handle !== undefined &&
+    profileData.profile_picture_handle !== null &&
+    String(profileData.profile_picture_handle).trim() !== ""
+  ) {
+    payload.profile_picture_handle = String(profileData.profile_picture_handle).trim();
+  }
+
+  if (Object.keys(payload).length <= 1) {
+    return {
+      valid: false,
+      error: "Nenhum campo do perfil foi informado para atualização.",
+    };
+  }
+
+  return { valid: true, payload };
 }
 
 /**
@@ -727,6 +1007,273 @@ class MetaApiClient {
 
     return this._request("DELETE", url);
   }
+
+  // =========================================================================
+  // PERFIL COMERCIAL DO WHATSAPP BUSINESS & RESUMABLE UPLOAD API
+  // =========================================================================
+
+  /**
+   * Consulta o Perfil Comercial atual do número conectado na Meta Cloud API
+   * @returns {Promise<{ success: boolean, profile?: object, data?: object, error?: string }>}
+   */
+  async getBusinessProfile() {
+    const config = this.config.getConfig();
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(
+      config.phoneNumberId
+    )}/whatsapp_business_profile?fields=${encodeURIComponent(BUSINESS_PROFILE_FIELDS)}`;
+
+    const response = await this._request("GET", url);
+    if (!response.success) {
+      return response;
+    }
+
+    const rawProfile = Array.isArray(response.data?.data)
+      ? response.data.data[0] || {}
+      : response.data || {};
+
+    return {
+      success: true,
+      profile: {
+        about: rawProfile.about || "",
+        address: rawProfile.address || "",
+        description: rawProfile.description || "",
+        email: rawProfile.email || "",
+        vertical: rawProfile.vertical || "OTHER",
+        websites: Array.isArray(rawProfile.websites) ? rawProfile.websites : [],
+        profile_picture_url: rawProfile.profile_picture_url || "",
+      },
+      data: response.data,
+    };
+  }
+
+  /**
+   * Atualiza os campos do Perfil Comercial do WhatsApp Business na Meta Cloud API
+   * @param {object} profileData - Campos a atualizar (about, address, description, email, vertical, websites, profile_picture_handle)
+   * @returns {Promise<{ success: boolean, data?: object, error?: string }>}
+   */
+  async updateBusinessProfile(profileData) {
+    const validation = validateBusinessProfilePayload(profileData);
+    if (!validation.valid) {
+      return { success: false, error: validation.error };
+    }
+
+    const config = this.config.getConfig();
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(
+      config.phoneNumberId
+    )}/whatsapp_business_profile`;
+
+    return this._request("POST", url, validation.payload);
+  }
+
+  /**
+   * Etapa 1 do Meta Resumable Upload API: cria uma sessão de upload vinculada ao App ID
+   * @param {string} fileName - Nome sanitizado do arquivo (ex: profile.jpg)
+   * @param {number} fileLength - Tamanho exato em bytes
+   * @param {"image/jpeg"|"image/png"} fileType - MIME type da imagem
+   * @returns {Promise<{ success: boolean, sessionId?: string, data?: object, error?: string }>}
+   */
+  async createResumableUploadSession(fileName, fileLength, fileType) {
+    const config = this.config.getConfig();
+    const appId = String(config.appId || "").trim();
+
+    if (!appId) {
+      return {
+        success: false,
+        error:
+          "Meta App ID não configurado. Verifique o campo 'Meta App ID' em Opções Avançadas & Suporte Técnico para enviar fotos de perfil.",
+      };
+    }
+
+    if (!["image/jpeg", "image/png"].includes(fileType)) {
+      return {
+        success: false,
+        error: "Tipo de imagem não suportado pela Meta. Utilize JPEG (.jpg/.jpeg) ou PNG (.png).",
+      };
+    }
+
+    if (!Number.isInteger(fileLength) || fileLength <= 0 || fileLength > BUSINESS_PROFILE_LIMITS.PHOTO_MAX_BYTES) {
+      return {
+        success: false,
+        error: "O tamanho da imagem deve ser maior que 0 bytes e no máximo 5 MB.",
+      };
+    }
+
+    const query = new URLSearchParams({
+      file_name: String(fileName || "profile.jpg"),
+      file_length: String(fileLength),
+      file_type: fileType,
+    });
+
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(appId)}/uploads?${query.toString()}`;
+    const response = await this._request("POST", url, null);
+
+    if (!response.success) {
+      return response;
+    }
+
+    const sessionId = response.data?.id;
+    if (!sessionId || typeof sessionId !== "string") {
+      return {
+        success: false,
+        error: "A Meta não retornou um ID de sessão válido para o upload da imagem.",
+      };
+    }
+
+    return {
+      success: true,
+      sessionId,
+      data: response.data,
+    };
+  }
+
+  /**
+   * Etapa 2 do Meta Resumable Upload API: envia os bytes binários e obtém o handle (`h`)
+   * @param {string} uploadSessionId - ID retornado na Etapa 1 (ex: upload:...)
+   * @param {Buffer|Uint8Array} fileBuffer - Bytes da imagem
+   * @param {number} [_retryCount=0]
+   * @returns {Promise<{ success: boolean, handle?: string, data?: object, error?: string }>}
+   */
+  async uploadResumableFileBytes(uploadSessionId, fileBuffer, _retryCount = 0) {
+    const validation = this.config.validateCredentials();
+    if (!validation.isValid) {
+      return {
+        success: false,
+        error: `Configurações ausentes: ${validation.missing.join(", ")}`,
+      };
+    }
+
+    const cleanSessionId = String(uploadSessionId || "").trim().replace(/^\/+/, "");
+    if (!cleanSessionId || /[\s\\?#]/.test(cleanSessionId) || cleanSessionId.includes("..")) {
+      return {
+        success: false,
+        error: "ID de sessão de upload inválido.",
+      };
+    }
+
+    const buf = Buffer.isBuffer(fileBuffer)
+      ? fileBuffer
+      : fileBuffer instanceof Uint8Array
+        ? Buffer.from(fileBuffer)
+        : null;
+
+    if (!buf || buf.length === 0) {
+      return { success: false, error: "Conteúdo binário da imagem está vazio." };
+    }
+
+    if (buf.length > BUSINESS_PROFILE_LIMITS.PHOTO_MAX_BYTES) {
+      return { success: false, error: "A imagem excede o limite máximo de 5 MB permitido pela Meta." };
+    }
+
+    const config = this.config.getConfig();
+    const url = `${this.config.getApiBaseUrl()}/${cleanSessionId}`;
+
+    try {
+      const response = await axios({
+        method: "POST",
+        url,
+        data: buf,
+        headers: {
+          Authorization: `OAuth ${config.accessToken}`,
+          file_offset: 0,
+          "Content-Type": "application/octet-stream",
+        },
+        maxBodyLength: BUSINESS_PROFILE_LIMITS.PHOTO_MAX_BYTES + 65536,
+        maxContentLength: BUSINESS_PROFILE_LIMITS.PHOTO_MAX_BYTES + 65536,
+        timeout: 60000,
+      });
+
+      rateLimiterService.resetBackoff();
+
+      const handle = response.data?.h;
+      if (!handle || typeof handle !== "string") {
+        return {
+          success: false,
+          error: "Upload concluído, porém a Meta não retornou o handle da imagem (profile_picture_handle).",
+        };
+      }
+
+      return {
+        success: true,
+        handle,
+        data: response.data,
+      };
+    } catch (error) {
+      const metaError = error.response?.data?.error || {};
+      const errorCode = metaError.code;
+
+      if (errorCode === 130429 && _retryCount < 3) {
+        const backoff = rateLimiterService.handleRateLimitHit();
+        if (backoff.shouldRetry) {
+          await new Promise((resolve) => setTimeout(resolve, backoff.delayMs));
+          return this.uploadResumableFileBytes(uploadSessionId, buf, _retryCount + 1);
+        }
+      }
+
+      return {
+        success: false,
+        error: parseMetaErrorMessage(error.response),
+        raw: error.response?.data || error.message,
+        status: error.response?.status || 500,
+      };
+    }
+  }
+
+  /**
+   * Orquestra as 2 etapas do Resumable Upload API para obter um `profile_picture_handle` válido
+   * @param {{ buffer: Buffer|Uint8Array, fileName?: string }} params
+   * @returns {Promise<{ success: boolean, handle?: string, mimeType?: string, fileLength?: number, error?: string }>}
+   */
+  async uploadProfilePictureHandle({ buffer, fileName = "profile.jpg" } = {}) {
+    const buf = Buffer.isBuffer(buffer)
+      ? buffer
+      : buffer instanceof Uint8Array
+        ? Buffer.from(buffer)
+        : null;
+
+    if (!buf || buf.length === 0) {
+      return { success: false, error: "Nenhuma imagem válida foi fornecida para envio." };
+    }
+
+    if (buf.length > BUSINESS_PROFILE_LIMITS.PHOTO_MAX_BYTES) {
+      return {
+        success: false,
+        error: "A foto de perfil excede o tamanho máximo de 5 MB permitido pela Meta.",
+      };
+    }
+
+    const detectedMime = detectImageMimeFromBuffer(buf);
+    if (!detectedMime) {
+      return {
+        success: false,
+        error: "Formato de imagem inválido. Envie um arquivo JPEG (.jpg/.jpeg) ou PNG (.png) válido.",
+      };
+    }
+
+    const ext = detectedMime === "image/png" ? "png" : "jpg";
+    const baseName =
+      String(fileName || "profile")
+        .replace(/\.[^.]+$/, "")
+        .replace(/[^a-zA-Z0-9_-]/g, "_")
+        .slice(0, 40) || "profile";
+    const safeFileName = `${baseName}.${ext}`;
+
+    const sessionRes = await this.createResumableUploadSession(safeFileName, buf.length, detectedMime);
+    if (!sessionRes.success) {
+      return sessionRes;
+    }
+
+    const uploadRes = await this.uploadResumableFileBytes(sessionRes.sessionId, buf);
+    if (!uploadRes.success) {
+      return uploadRes;
+    }
+
+    return {
+      success: true,
+      handle: uploadRes.handle,
+      mimeType: detectedMime,
+      fileLength: buf.length,
+    };
+  }
 }
 
 // Exporta instância singleton
@@ -739,4 +1286,9 @@ module.exports = {
   validateTemplateDefinition,
   normalizeTemplateText,
   sanitizeTemplateComponents,
+  BUSINESS_PROFILE_LIMITS,
+  BUSINESS_PROFILE_FIELDS,
+  VALID_BUSINESS_VERTICALS,
+  detectImageMimeFromBuffer,
+  validateBusinessProfilePayload,
 };

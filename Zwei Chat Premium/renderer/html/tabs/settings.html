@@ -121,6 +121,244 @@
     </div>
 
     <!-- ============================================== -->
+    <!-- ESTADO 2B: PERFIL COMERCIAL DO WHATSAPP (ATIVO)-->
+    <!-- ============================================== -->
+    <div class="card business-profile-card" id="card-business-profile" style="display: none;">
+      <div class="profile-card-header">
+        <div class="profile-card-title-group">
+          <h3>🏪 Perfil Comercial do WhatsApp</h3>
+          <p>Personalize a foto, o recado, a descrição e os dados públicos exibidos aos seus clientes no WhatsApp.</p>
+        </div>
+        <div class="profile-card-header-actions">
+          <span class="profile-dirty-badge" id="profile-dirty-badge" style="display: none;">● Alterações não salvas</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-reload-business-profile">
+            🔄 Recarregar da Meta
+          </button>
+        </div>
+      </div>
+
+      <div class="profile-status-banner" id="profile-status-banner" style="display: none;"></div>
+
+      <div class="business-profile-layout">
+        <!-- Coluna Esquerda: Formulário de Edição -->
+        <form id="form-business-profile" class="profile-editor-form" novalidate>
+          <!-- Foto de Perfil -->
+          <div class="profile-photo-editor" id="profile-photo-dropzone">
+            <div class="profile-avatar-wrapper" title="Arraste uma imagem ou clique em Escolher Nova Foto">
+              <img id="profile-avatar-img" class="profile-avatar-img" alt="Foto do perfil comercial" style="display: none;">
+              <div id="profile-avatar-fallback" class="profile-avatar-fallback">WA</div>
+              <span class="profile-avatar-badge" id="profile-avatar-pending-dot" style="display: none;" title="Nova foto pendente de envio">Novo</span>
+            </div>
+
+            <div class="profile-photo-controls">
+              <div class="profile-photo-title">Foto de Perfil Comercial</div>
+              <div class="profile-photo-buttons">
+                <input type="file" id="profile-photo-input" accept="image/jpeg,image/png,.jpg,.jpeg,.png" hidden>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-select-profile-photo">
+                  📷 Escolher Nova Foto
+                </button>
+                <button type="button" class="btn btn-danger btn-sm" id="btn-cancel-profile-photo" style="display: none;">
+                  ✕ Cancelar Foto
+                </button>
+              </div>
+              <div class="profile-photo-pending-info" id="profile-photo-pending-info" style="display: none;"></div>
+              <p class="profile-field-hint">
+                JPG ou PNG (até 5 MB). A imagem é ajustada automaticamente para o formato quadrado <strong>640×640 px</strong> exigido pela Meta.
+                Arraste um arquivo aqui ou clique no botão acima. Para remover totalmente a foto, utilize o WhatsApp Manager.
+              </p>
+            </div>
+          </div>
+
+          <!-- Nome Comercial Verificado (Somente Leitura nesta entrega; espaço reservado para Fase 2) -->
+          <div class="form-group profile-verified-name-group" id="profile-verified-name-section">
+            <div class="profile-label-row">
+              <label for="profile-verified-name-input">Nome Comercial Verificado</label>
+              <span class="profile-readonly-tag">Somente leitura • Revisão Meta</span>
+            </div>
+            <div class="profile-readonly-input-row">
+              <input type="text" class="form-control profile-readonly-control" id="profile-verified-name-input" readonly value="Carregando...">
+              <div class="profile-phase2-slot" id="profile-display-name-actions-slot">
+                <!-- Reservado para Fase 2: solicitação de alteração de Nome de Exibição (new_display_name + re-registro 2FA) -->
+              </div>
+            </div>
+            <p class="profile-field-hint">
+              O nome de exibição passa por análise oficial da Meta e exige re-registro do número com PIN de verificação em duas etapas.
+            </p>
+          </div>
+
+          <!-- Recado / Status fixo do Perfil (about) -->
+          <div class="form-group">
+            <div class="profile-label-row">
+              <label for="profile-about">Recado / Status do Perfil</label>
+              <span class="char-counter" id="profile-about-counter">0/139</span>
+            </div>
+            <input
+              type="text"
+              class="form-control"
+              id="profile-about"
+              maxlength="139"
+              placeholder="Ex: Atendimento oficial via WhatsApp! Seg a Sex, 08h às 18h."
+            >
+            <p class="profile-field-hint">
+              Texto fixo exibido abaixo do nome da empresa no perfil (1 a 139 caracteres). A API oficial da Meta não possui Status temporário de 24h (Stories).
+            </p>
+          </div>
+
+          <!-- Categoria do Negócio (vertical) -->
+          <div class="form-group">
+            <label for="profile-vertical">Categoria do Negócio</label>
+            <select class="form-control" id="profile-vertical">
+              <option value="OTHER">Outros</option>
+            </select>
+          </div>
+
+          <!-- Descrição Comercial (description) -->
+          <div class="form-group">
+            <div class="profile-label-row">
+              <label for="profile-description">Descrição da Empresa</label>
+              <span class="char-counter" id="profile-description-counter">0/512</span>
+            </div>
+            <textarea
+              class="form-control profile-textarea"
+              id="profile-description"
+              rows="4"
+              maxlength="512"
+              placeholder="Conte aos seus clientes sobre seus produtos, serviços, diferenciais e horário de atendimento..."
+            ></textarea>
+          </div>
+
+          <!-- Endereço (address) e E-mail (email) -->
+          <div class="form-grid-2">
+            <div class="form-group">
+              <div class="profile-label-row">
+                <label for="profile-address">Endereço Comercial</label>
+                <span class="char-counter" id="profile-address-counter">0/256</span>
+              </div>
+              <input
+                type="text"
+                class="form-control"
+                id="profile-address"
+                maxlength="256"
+                placeholder="Ex: Av. Paulista, 1000 - São Paulo, SP"
+              >
+            </div>
+
+            <div class="form-group">
+              <div class="profile-label-row">
+                <label for="profile-email">E-mail de Contato</label>
+                <span class="char-counter" id="profile-email-counter">0/128</span>
+              </div>
+              <input
+                type="email"
+                class="form-control"
+                id="profile-email"
+                maxlength="128"
+                placeholder="Ex: contato@suaempresa.com.br"
+              >
+            </div>
+          </div>
+
+          <!-- Websites (máx. 2 URLs oficiais) -->
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="profile-website-1">Website Principal</label>
+              <input
+                type="url"
+                class="form-control"
+                id="profile-website-1"
+                maxlength="256"
+                placeholder="https://suaempresa.com.br"
+              >
+            </div>
+
+            <div class="form-group">
+              <label for="profile-website-2">Website Secundário (opcional)</label>
+              <input
+                type="url"
+                class="form-control"
+                id="profile-website-2"
+                maxlength="256"
+                placeholder="https://instagram.com/suaempresa"
+              >
+            </div>
+          </div>
+          <p class="profile-field-hint profile-websites-hint">
+            A Meta permite até 2 links válidos iniciando com <code>https://</code> ou <code>http://</code>.
+          </p>
+
+          <!-- Barra de Ações do Formulário -->
+          <div class="profile-form-footer">
+            <div class="profile-form-feedback" id="profile-form-feedback"></div>
+            <div class="profile-form-buttons">
+              <button type="button" class="btn btn-secondary" id="btn-discard-profile-changes" disabled>
+                Descartar
+              </button>
+              <button type="submit" class="btn btn-primary" id="btn-save-business-profile" disabled>
+                💾 Salvar Perfil no WhatsApp
+              </button>
+            </div>
+          </div>
+        </form>
+
+        <!-- Coluna Direita: Prévia ao Vivo Estilo WhatsApp Business -->
+        <aside class="profile-preview-column" aria-label="Prévia do perfil comercial no WhatsApp">
+          <div class="wa-profile-preview-card">
+            <div class="wa-preview-topbar">
+              <span class="wa-preview-topbar-title">← Dados da empresa</span>
+              <span class="wa-preview-live-pill">PRÉVIA AO VIVO</span>
+            </div>
+
+            <div class="wa-preview-hero">
+              <div class="wa-preview-avatar-box">
+                <img id="preview-profile-avatar-img" class="wa-preview-avatar-img" alt="Prévia da foto de perfil" style="display: none;">
+                <div id="preview-profile-avatar-fallback" class="wa-preview-avatar-fallback">WA</div>
+              </div>
+              <div class="wa-preview-name" id="preview-profile-name">Sua Empresa</div>
+              <div class="wa-preview-phone" id="preview-profile-phone">+55 -- ----- ----</div>
+              <div class="wa-preview-account-tag">Conta comercial</div>
+            </div>
+
+            <div class="wa-preview-section" id="preview-section-about">
+              <div class="wa-preview-section-label">Recado</div>
+              <div class="wa-preview-about-text" id="preview-profile-about">Nenhum recado definido</div>
+            </div>
+
+            <div class="wa-preview-section">
+              <div class="wa-preview-section-label">Sobre a empresa</div>
+              <div class="wa-preview-description" id="preview-profile-description">Adicione uma descrição comercial para apresentar sua empresa aos clientes.</div>
+
+              <div class="wa-preview-meta-list">
+                <div class="wa-preview-meta-item" id="preview-row-vertical">
+                  <span class="wa-preview-meta-icon">🏷️</span>
+                  <span class="wa-preview-meta-text" id="preview-profile-vertical">Outros</span>
+                </div>
+
+                <div class="wa-preview-meta-item" id="preview-row-address" style="display: none;">
+                  <span class="wa-preview-meta-icon">📍</span>
+                  <span class="wa-preview-meta-text" id="preview-profile-address"></span>
+                </div>
+
+                <div class="wa-preview-meta-item" id="preview-row-email" style="display: none;">
+                  <span class="wa-preview-meta-icon">✉️</span>
+                  <span class="wa-preview-meta-text" id="preview-profile-email"></span>
+                </div>
+
+                <div class="wa-preview-meta-item wa-preview-meta-links" id="preview-row-websites" style="display: none;">
+                  <span class="wa-preview-meta-icon">🌐</span>
+                  <div class="wa-preview-websites-list" id="preview-profile-websites"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="wa-preview-footnote">
+              Prévia aproximada de como seus clientes visualizam o perfil comercial no WhatsApp.
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+
+    <!-- ============================================== -->
     <!-- ESTADO 3: MODO TÉCNICO / SUPORTE (COLAPSÁVEL)   -->
     <!-- ============================================== -->
     <div class="technical-accordion">

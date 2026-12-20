@@ -3,6 +3,9 @@
 
 import { $ } from "./domUtils.js";
 import { customAlert, customConfirm } from "../utils/confirmModal.js";
+import { initBusinessProfile } from "./businessProfileModule.js";
+
+let businessProfileController = null;
 
 /**
  * Atualiza o status visual e preenche os dados da conta na aba de Configurações
@@ -72,6 +75,15 @@ export async function loadConfigForm(api) {
 
         connQualityRating.innerHTML = `<span class="status-pill ${pillClass}"><span class="status-dot"></span> ${rating}</span>`;
       }
+
+      if (businessProfileController) {
+        businessProfileController.setConnectionState({
+          isConnected: true,
+          phoneNumberId: config?.phoneNumberId || "",
+          verifiedName: data.verifiedName || "Nome Comercial Registrado",
+          displayPhoneNumber: data.displayPhoneNumber || "",
+        });
+      }
     } else {
       // Exibe card de Onboarding e oculta Conectado
       if (viewDisconnected) viewDisconnected.style.display = "block";
@@ -81,6 +93,10 @@ export async function loadConfigForm(api) {
         settingsQuickStatus.className = "status-pill status-red";
         settingsQuickStatus.innerHTML = '<span class="status-dot"></span> Desconectado';
       }
+
+      if (businessProfileController) {
+        businessProfileController.setConnectionState({ isConnected: false });
+      }
     }
   } catch (error) {
     console.error("Erro ao carregar status da conta nas configurações:", error);
@@ -89,6 +105,9 @@ export async function loadConfigForm(api) {
     if (settingsQuickStatus) {
       settingsQuickStatus.className = "status-pill status-red";
       settingsQuickStatus.innerHTML = '<span class="status-dot"></span> Erro de Conexão';
+    }
+    if (businessProfileController) {
+      businessProfileController.setConnectionState({ isConnected: false });
     }
   }
 }
@@ -100,6 +119,9 @@ export async function loadConfigForm(api) {
  * @param {Function} [callbacks.onConfigSaved] - Callback disparado após alteração de conexão
  */
 export function initSettings(api, callbacks = {}) {
+  // Inicializa o sub-módulo de Edição de Perfil Comercial do WhatsApp
+  businessProfileController = initBusinessProfile(api);
+
   // Botões de Onboarding e Conexão Comercial
   const btnStartOnboarding = $("#btn-start-onboarding");
   const btnOnboardingText = $("#btn-onboarding-text");

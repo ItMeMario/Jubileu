@@ -9,6 +9,7 @@ const log = require("electron-log");
 const metaConfig = require("./config/metaConfig");
 const { metaApiClient } = require("./client/metaApiClient");
 const { metaAccountService } = require("./services/metaAccountService");
+const { metaProfileService } = require("./services/metaProfileService");
 const { metaOnboardingService } = require("./services/metaOnboardingService");
 const { oauthDialogManager } = require("./services/oauthDialogManager");
 const { metaTemplateService } = require("./services/metaTemplateService");
@@ -107,6 +108,7 @@ function registerIpcHandlers() {
 
   ipcMain.handle("meta:save-config", async (_event, newConfig) => {
     metaConfig.saveToEnvFile(newConfig);
+    metaProfileService.clearCache();
     if (
       cloudGatewayService &&
       typeof cloudGatewayService.registerWebhookOnMeta === "function" &&
@@ -128,6 +130,19 @@ function registerIpcHandlers() {
 
   ipcMain.handle("meta:get-account-health", async () => {
     return metaAccountService.checkConnectionStatus();
+  });
+
+  // Perfil Comercial do WhatsApp Business (Meta Cloud API)
+  ipcMain.handle("meta:get-business-profile", async (_event, options) => {
+    return metaProfileService.getProfile(options || {});
+  });
+
+  ipcMain.handle("meta:update-business-profile", async (_event, profileData) => {
+    return metaProfileService.updateProfile(profileData || {});
+  });
+
+  ipcMain.handle("meta:upload-profile-picture", async (_event, imagePayload) => {
+    return metaProfileService.updateProfilePicture(imagePayload || {});
   });
 
   // Onboarding Oficial Meta (Embedded Signup)
@@ -155,6 +170,10 @@ function registerIpcHandlers() {
         authResult.preResolvedPhoneId || null
       );
 
+      if (onboardingResult.success) {
+        metaProfileService.clearCache();
+      }
+
       if (
         onboardingResult.success &&
         cloudGatewayService &&
@@ -176,10 +195,15 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle("meta:complete-onboarding", async (_event, { authCode, redirectUri, preResolvedWabaId, preResolvedPhoneId }) => {
-    return metaOnboardingService.completeOnboarding(authCode, redirectUri, preResolvedWabaId, preResolvedPhoneId);
+    const result = await metaOnboardingService.completeOnboarding(authCode, redirectUri, preResolvedWabaId, preResolvedPhoneId);
+    if (result && result.success) {
+      metaProfileService.clearCache();
+    }
+    return result;
   });
 
   ipcMain.handle("meta:disconnect-account", async () => {
+    metaProfileService.clearCache();
     return metaOnboardingService.disconnectAccount();
   });
 
