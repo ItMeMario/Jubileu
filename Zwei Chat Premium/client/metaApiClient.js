@@ -26,12 +26,21 @@ function parseMetaErrorMessage(errorResponse) {
   const metaError = errorResponse?.data?.error || {};
   const code = metaError.code;
   const subcode = metaError.error_subcode;
+  const fbtraceId = metaError.fbtrace_id || "";
   const message = metaError.message || "Erro desconhecido na Meta API";
   // Detalhe legível retornado pela Meta (ex: "Formato do cabeçalho incorreto")
   const userDetail =
     [metaError.error_user_title, metaError.error_user_msg].filter(Boolean).join(": ") ||
     metaError.error_data?.details ||
     "";
+
+  // Erros específicos de foto de perfil comercial da Meta
+  if (subcode === 3441012) {
+    return "Formato de imagem não suportado pela Meta para foto de perfil. Utilize uma imagem JPEG (.jpg) ou PNG (.png) válida.";
+  }
+  if (subcode === 3441013) {
+    return "Resolução da foto de perfil muito baixa. A Meta exige imagem quadrada de no mínimo 192×192 px (recomendado 640×640 px).";
+  }
 
   // Erros específicos de Message Templates da Meta
   if (subcode === 2388040 || code === 2388040) {
@@ -62,11 +71,42 @@ function parseMetaErrorMessage(errorResponse) {
     return "O Meta App ID configurado não corresponde ao aplicativo que emitiu o Token de Acesso. Verifique o campo 'Meta App ID' em Opções Avançadas & Suporte Técnico.";
   }
 
+  // Erros de certificado / registro de telefone na Cloud API
+  if (subcode === 2388001) {
+    return "Não foi possível gerar o certificado de registro para este número. Verifique se o número foi removido de outros aplicativos WhatsApp ou provedores antes de registrar na Cloud API.";
+  }
+
+  // Bloqueio explícito de /register para contas em Coexistência (SMB)
+  if (
+    code === 100 &&
+    /register.*smb|smb.*register|not available for smb/i.test(`${message} ${userDetail}`)
+  ) {
+    return "Este número está em modo Coexistência (vinculado ao app WhatsApp Business no celular) e não utiliza o registro /register da Cloud API.";
+  }
+
   switch (code) {
+    case 1:
+      if (userDetail) {
+        return `[Meta Error 1${subcode ? `:${subcode}` : ""}] ${userDetail}`;
+      }
+      return `[Meta Error 1] A Meta retornou erro interno/desconhecido ao salvar${fbtraceId ? ` (fbtrace_id: ${fbtraceId})` : ""}. Verifique se o número está registrado na Cloud API (não pendente nem gerenciado pelo app WhatsApp Business em Coexistência) e com conta/pagamento ativos no WhatsApp Manager.`;
     case 131009:
       return userDetail
         ? `Um ou mais valores informados para o perfil comercial são inválidos: ${userDetail}`
         : `Um ou mais valores informados são inválidos (${message}). Verifique os campos preenchidos.`;
+    case 133000:
+      return "A desvinculação anterior deste número ainda está sendo concluída pela Meta. Aguarde de 5 a 15 minutos e tente novamente sem repetir em sequência.";
+    case 133004:
+      return "A Meta ainda não liberou o certificado de registro deste número. Verifique se o número está livre de outros apps WhatsApp e tente novamente em alguns minutos.";
+    case 133005:
+      return "PIN de verificação em duas etapas incorreto. Este número já possui outro PIN cadastrado na Meta — informe o PIN anterior ou use 'Esqueci meu PIN' para desativar a verificação em duas etapas no WhatsApp Manager e definir um novo PIN.";
+    case 133008:
+    case 133009:
+      return "Muitas tentativas de PIN ou tentativas muito rápidas. Aguarde alguns minutos antes de tentar novamente para evitar bloqueio de segurança na Meta.";
+    case 133010:
+      return "Número de telefone ainda não registrado na Meta Cloud API. Clique em 'Ativar Número na Cloud API' em Configurações para concluir o registro com seu PIN de 6 dígitos.";
+    case 133016:
+      return "Limite temporário de tentativas de registro/desregistro atingido na Meta para este número. Aguarde o período de segurança da Meta antes de tentar novamente.";
     case 131047:
       return "Janela de atendimento de 24 horas expirada. Para iniciar uma conversa com este usuário, utilize um Message Template aprovado pela Meta.";
     case 131026:
@@ -91,6 +131,28 @@ function parseMetaErrorMessage(errorResponse) {
 }
 
 /**
+ * Valida o formato de um PIN de verificação em duas etapas da Meta Cloud API (6 dígitos exatos, como string)
+ * @param {string} pin
+ * @returns {{ valid: boolean, pin?: string, error?: string }}
+ */
+function validateTwoStepPin(pin) {
+  if (typeof pin !== "string") {
+    return {
+      valid: false,
+      error: "Informe o PIN de verificação em duas etapas como 6 dígitos numéricos (ex: 482910).",
+    };
+  }
+  const clean = pin.trim();
+  if (!/^\d{6}$/.test(clean)) {
+    return {
+      valid: false,
+      error: "O PIN de verificação em duas etapas deve conter exatamente 6 dígitos numéricos (0 a 9).",
+    };
+  }
+  return { valid: true, pin: clean };
+}
+
+/**
  * Limites oficiais da Meta WhatsApp Cloud API para o Perfil Comercial
  */
 const BUSINESS_PROFILE_LIMITS = Object.freeze({
@@ -111,10 +173,10 @@ const BUSINESS_PROFILE_FIELDS =
   "about,address,description,email,profile_picture_url,websites,vertical";
 
 /**
- * Valores oficiais aceitos pela Meta para o campo `vertical` (categoria comercial)
+ * Valores oficiais aceitos pela Meta para o campo `vertical` (categoria comercial) no POST whatsapp_business_profile.
+ * Nota: `UNDEFINED` e `NOT_A_BIZ` são recusados pela Graph API v21+ com erro #100 e portanto não devem ser enviados.
  */
 const VALID_BUSINESS_VERTICALS = Object.freeze([
-  "UNDEFINED",
   "OTHER",
   "AUTO",
   "BEAUTY",
@@ -132,7 +194,6 @@ const VALID_BUSINESS_VERTICALS = Object.freeze([
   "RETAIL",
   "TRAVEL",
   "RESTAURANT",
-  "NOT_A_BIZ",
   "ALCOHOL",
   "ONLINE_GAMBLING",
   "PHYSICAL_GAMBLING",
@@ -549,41 +610,68 @@ class MetaApiClient {
    * Cria os headers de autenticação padrão para as requisições
    * @private
    */
-  _getAuthHeaders() {
+  _getAuthHeaders(includeJsonContentType = true) {
     const config = this.config.getConfig();
-    return {
+    const headers = {
       Authorization: `Bearer ${config.accessToken}`,
-      "Content-Type": "application/json",
     };
+    if (includeJsonContentType) {
+      headers["Content-Type"] = "application/json";
+    }
+    return headers;
+  }
+
+  /**
+   * Identifica se um erro HTTP/Meta é transitório e elegível a retry seguro em endpoints idempotentes
+   * @private
+   */
+  _isTransientMetaError(metaError = {}, httpStatus = 0) {
+    const code = metaError?.code;
+    const subcode = metaError?.error_subcode;
+    if (metaError?.is_transient === true) return true;
+    if (code === 2) return true;
+    // Meta Error 1 sem subcode específico (ex: sem 3441012/3441013) costuma ser erro transitório interno da Graph API
+    if (code === 1 && !subcode) return true;
+    if (httpStatus === 500 || httpStatus === 502 || httpStatus === 503 || httpStatus === 504) {
+      // Não retenta 500 se houver subcode definitivo de validação
+      return !subcode || code === 1 || code === 2;
+    }
+    return false;
   }
 
   /**
    * Executa uma chamada HTTP genérica para a Meta Graph API com tratamento de erros robusto.
-   * Inclui retry automático com backoff exponencial para erros de Rate Limit (130429).
+   * Inclui retry automático com backoff exponencial para erros de Rate Limit (130429) e erros transitórios opcionais.
    * @private
    * @param {string} method - Método HTTP (GET, POST, etc.)
    * @param {string} url - URL completa da Graph API
    * @param {object|null} data - Payload da requisição
    * @param {object} customHeaders - Headers adicionais
    * @param {number} [_retryCount=0] - Contador interno de retries (não usar externamente)
+   * @param {object} [options={}] - Opções extras ({ retryTransient?: boolean, transientRetryDelaysMs?: number[] })
    */
-  async _request(method, url, data = null, customHeaders = {}, _retryCount = 0) {
+  async _request(method, url, data = null, customHeaders = {}, _retryCount = 0, options = {}) {
     const validation = this.config.validateCredentials();
     if (!validation.isValid) {
       throw new Error(`Configurações ausentes: ${validation.missing.join(", ")}`);
     }
 
+    const hasBody = data !== null && data !== undefined;
+    const requestConfig = {
+      method,
+      url,
+      headers: {
+        ...this._getAuthHeaders(hasBody),
+        ...customHeaders,
+      },
+      timeout: 30000, // 30s timeout
+    };
+    if (hasBody) {
+      requestConfig.data = data;
+    }
+
     try {
-      const response = await axios({
-        method,
-        url,
-        data,
-        headers: {
-          ...this._getAuthHeaders(),
-          ...customHeaders,
-        },
-        timeout: 30000, // 30s timeout
-      });
+      const response = await axios(requestConfig);
 
       // 🛡️ Sucesso: reseta o backoff do Rate Limiter (sequência de erros interrompida)
       rateLimiterService.resetBackoff();
@@ -596,6 +684,8 @@ class MetaApiClient {
     } catch (error) {
       const metaError = error.response?.data?.error || {};
       const errorCode = metaError.code;
+      const errorSubcode = metaError.error_subcode;
+      const httpStatus = error.response?.status || 500;
 
       // 🛡️ PROTEÇÃO CONTRA RATE LIMIT (Vulnerabilidade #5)
       // Erro 130429: Rate Limit Hit — ativa backoff exponencial e retenta automaticamente
@@ -609,7 +699,21 @@ class MetaApiClient {
           );
 
           await new Promise((resolve) => setTimeout(resolve, backoff.delayMs));
-          return this._request(method, url, data, customHeaders, _retryCount + 1);
+          return this._request(method, url, data, customHeaders, _retryCount + 1, options);
+        }
+      }
+
+      // Retry curto para erros transitórios da Graph API (ex: Meta Error 1 sem subcode / Error 2 / HTTP 5xx)
+      if (options.retryTransient && this._isTransientMetaError(metaError, httpStatus)) {
+        const retryDelays = Array.isArray(options.transientRetryDelaysMs)
+          ? options.transientRetryDelaysMs
+          : [1000, 2000];
+        if (_retryCount < retryDelays.length) {
+          const delayMs = retryDelays[_retryCount];
+          if (delayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+          }
+          return this._request(method, url, data, customHeaders, _retryCount + 1, options);
         }
       }
 
@@ -620,7 +724,11 @@ class MetaApiClient {
         success: false,
         error: friendlyMessage,
         raw: rawError,
-        status: error.response?.status || 500,
+        status: httpStatus,
+        code: errorCode || null,
+        subcode: errorSubcode || null,
+        fbtraceId: metaError.fbtrace_id || null,
+        isTransient: Boolean(metaError.is_transient),
         rateLimited: errorCode === 130429,
         retryAttempts: _retryCount,
       };
@@ -834,13 +942,22 @@ class MetaApiClient {
   }
 
   /**
-   * Obtém detalhes e saúde do número de telefone configurado (Status, Quality Rating, Nome Verificado)
+   * Obtém detalhes e saúde do número de telefone configurado (Status, Quality Rating, Plataforma, Nome Verificado)
    */
   async getPhoneNumberDetails() {
     const config = this.config.getConfig();
-    const url = `${this.config.getApiBaseUrl()}/${config.phoneNumberId}?fields=display_phone_number,verified_name,quality_rating,code_verification_status,messaging_limit_tier`;
+    const baseFields =
+      "display_phone_number,verified_name,quality_rating,code_verification_status,messaging_limit_tier";
+    const extendedFields = `${baseFields},status,platform_type,account_mode`;
+    const extendedUrl = `${this.config.getApiBaseUrl()}/${config.phoneNumberId}?fields=${extendedFields}`;
 
-    return this._request("GET", url);
+    const res = await this._request("GET", extendedUrl);
+    if (!res.success && res.code === 100) {
+      // Fallback para campos base caso algum ambiente/versão não exponha campos estendidos
+      const fallbackUrl = `${this.config.getApiBaseUrl()}/${config.phoneNumberId}?fields=${baseFields}`;
+      return this._request("GET", fallbackUrl);
+    }
+    return res;
   }
 
   /**
@@ -1049,9 +1166,10 @@ class MetaApiClient {
   /**
    * Atualiza os campos do Perfil Comercial do WhatsApp Business na Meta Cloud API
    * @param {object} profileData - Campos a atualizar (about, address, description, email, vertical, websites, profile_picture_handle)
-   * @returns {Promise<{ success: boolean, data?: object, error?: string }>}
+   * @param {object} [options={}] - Opções extras de retry
+   * @returns {Promise<{ success: boolean, data?: object, error?: string, raw?: any, code?: number|null, subcode?: number|null, fbtraceId?: string|null }>}
    */
-  async updateBusinessProfile(profileData) {
+  async updateBusinessProfile(profileData, options = {}) {
     const validation = validateBusinessProfilePayload(profileData);
     if (!validation.valid) {
       return { success: false, error: validation.error };
@@ -1062,7 +1180,10 @@ class MetaApiClient {
       config.phoneNumberId
     )}/whatsapp_business_profile`;
 
-    return this._request("POST", url, validation.payload);
+    return this._request("POST", url, validation.payload, {}, 0, {
+      retryTransient: options.retryTransient !== false,
+      transientRetryDelaysMs: options.transientRetryDelaysMs,
+    });
   }
 
   /**
@@ -1070,9 +1191,10 @@ class MetaApiClient {
    * @param {string} fileName - Nome sanitizado do arquivo (ex: profile.jpg)
    * @param {number} fileLength - Tamanho exato em bytes
    * @param {"image/jpeg"|"image/png"} fileType - MIME type da imagem
-   * @returns {Promise<{ success: boolean, sessionId?: string, data?: object, error?: string }>}
+   * @param {object} [options={}]
+   * @returns {Promise<{ success: boolean, sessionId?: string, data?: object, error?: string, raw?: any, fbtraceId?: string|null }>}
    */
-  async createResumableUploadSession(fileName, fileLength, fileType) {
+  async createResumableUploadSession(fileName, fileLength, fileType, options = {}) {
     const config = this.config.getConfig();
     const appId = String(config.appId || "").trim();
 
@@ -1104,8 +1226,22 @@ class MetaApiClient {
       file_type: fileType,
     });
 
+    const requestOpts = {
+      retryTransient: options.retryTransient !== false,
+      transientRetryDelaysMs: options.transientRetryDelaysMs,
+    };
+
     const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(appId)}/uploads?${query.toString()}`;
-    const response = await this._request("POST", url, null);
+    let response = await this._request("POST", url, null, {}, 0, requestOpts);
+
+    // Fallback seguro para /app/uploads (resolve automaticamente o App vinculado ao token caso appId divirja ou falhe)
+    if (!response.success && (response.code === 1 || response.code === 100 || response.code === 190)) {
+      const appAliasUrl = `${this.config.getApiBaseUrl()}/app/uploads?${query.toString()}`;
+      const aliasRes = await this._request("POST", appAliasUrl, null, {}, 0, requestOpts);
+      if (aliasRes.success) {
+        response = aliasRes;
+      }
+    }
 
     if (!response.success) {
       return response;
@@ -1131,9 +1267,10 @@ class MetaApiClient {
    * @param {string} uploadSessionId - ID retornado na Etapa 1 (ex: upload:...)
    * @param {Buffer|Uint8Array} fileBuffer - Bytes da imagem
    * @param {number} [_retryCount=0]
-   * @returns {Promise<{ success: boolean, handle?: string, data?: object, error?: string }>}
+   * @param {object} [options={}]
+   * @returns {Promise<{ success: boolean, handle?: string, data?: object, error?: string, raw?: any, fbtraceId?: string|null }>}
    */
-  async uploadResumableFileBytes(uploadSessionId, fileBuffer, _retryCount = 0) {
+  async uploadResumableFileBytes(uploadSessionId, fileBuffer, _retryCount = 0, options = {}) {
     const validation = this.config.validateCredentials();
     if (!validation.isValid) {
       return {
@@ -1195,6 +1332,7 @@ class MetaApiClient {
     }
 
     const config = this.config.getConfig();
+    const authScheme = options.authScheme === "Bearer" ? "Bearer" : "OAuth";
 
     try {
       const response = await axios({
@@ -1202,7 +1340,7 @@ class MetaApiClient {
         url,
         data: buf,
         headers: {
-          Authorization: `OAuth ${config.accessToken}`,
+          Authorization: `${authScheme} ${config.accessToken}`,
           file_offset: "0",
           "Content-Type": "application/octet-stream",
         },
@@ -1230,20 +1368,40 @@ class MetaApiClient {
     } catch (error) {
       const metaError = error.response?.data?.error || {};
       const errorCode = metaError.code;
+      const httpStatus = error.response?.status || 500;
 
       if (errorCode === 130429 && _retryCount < 3) {
         const backoff = rateLimiterService.handleRateLimitHit();
         if (backoff.shouldRetry) {
           await new Promise((resolve) => setTimeout(resolve, backoff.delayMs));
-          return this.uploadResumableFileBytes(uploadSessionId, buf, _retryCount + 1);
+          return this.uploadResumableFileBytes(uploadSessionId, buf, _retryCount + 1, options);
         }
+      }
+
+      // Retry curto em erro transitório / Meta Error 1 (tentando também scheme Bearer como fallback em tokens BISU)
+      const retryDelays = Array.isArray(options.transientRetryDelaysMs)
+        ? options.transientRetryDelaysMs
+        : [1000, 2000];
+      if (this._isTransientMetaError(metaError, httpStatus) && _retryCount < retryDelays.length) {
+        const delayMs = retryDelays[_retryCount] ?? 1000;
+        if (delayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+        }
+        const nextScheme = _retryCount === 0 && authScheme === "OAuth" ? "Bearer" : "OAuth";
+        return this.uploadResumableFileBytes(uploadSessionId, buf, _retryCount + 1, {
+          ...options,
+          authScheme: nextScheme,
+        });
       }
 
       return {
         success: false,
         error: parseMetaErrorMessage(error.response),
         raw: error.response?.data || error.message,
-        status: error.response?.status || 500,
+        status: httpStatus,
+        code: errorCode || null,
+        subcode: metaError.error_subcode || null,
+        fbtraceId: metaError.fbtrace_id || null,
       };
     }
   }
@@ -1251,9 +1409,10 @@ class MetaApiClient {
   /**
    * Orquestra as 2 etapas do Resumable Upload API para obter um `profile_picture_handle` válido
    * @param {{ buffer: Buffer|Uint8Array, fileName?: string }} params
+   * @param {object} [options={}]
    * @returns {Promise<{ success: boolean, handle?: string, mimeType?: string, fileLength?: number, error?: string }>}
    */
-  async uploadProfilePictureHandle({ buffer, fileName = "profile.jpg" } = {}) {
+  async uploadProfilePictureHandle({ buffer, fileName = "profile.jpg" } = {}, options = {}) {
     const buf = Buffer.isBuffer(buffer)
       ? buffer
       : buffer instanceof Uint8Array
@@ -1287,12 +1446,22 @@ class MetaApiClient {
         .slice(0, 40) || "profile";
     const safeFileName = `${baseName}.${ext}`;
 
-    const sessionRes = await this.createResumableUploadSession(safeFileName, buf.length, detectedMime);
+    const sessionRes = await this.createResumableUploadSession(
+      safeFileName,
+      buf.length,
+      detectedMime,
+      options
+    );
     if (!sessionRes.success) {
       return sessionRes;
     }
 
-    const uploadRes = await this.uploadResumableFileBytes(sessionRes.sessionId, buf);
+    const uploadRes = await this.uploadResumableFileBytes(
+      sessionRes.sessionId,
+      buf,
+      0,
+      options
+    );
     if (!uploadRes.success) {
       return uploadRes;
     }
@@ -1304,6 +1473,85 @@ class MetaApiClient {
       fileLength: buf.length,
     };
   }
+
+  // =========================================================================
+  // REGISTRO DE TELEFONE NA CLOUD API & PIN DE VERIFICAÇÃO EM DUAS ETAPAS
+  // =========================================================================
+
+  /**
+   * Registra um número de telefone na Meta Cloud API (transição PENDING -> CONNECTED).
+   * Não utiliza retry automático para evitar acionar o bloqueio 133016 da Meta em caso de erro de PIN.
+   * @param {string} pin - PIN de verificação em duas etapas com exatamente 6 dígitos numéricos
+   * @returns {Promise<{ success: boolean, data?: object, error?: string, code?: number|null, subcode?: number|null, fbtraceId?: string|null, pinMismatch?: boolean, rateLimitedRegistration?: boolean }>}
+   */
+  async registerPhoneNumber(pin) {
+    const pinValidation = validateTwoStepPin(pin);
+    if (!pinValidation.valid) {
+      return { success: false, error: pinValidation.error, code: "INVALID_PIN" };
+    }
+
+    const config = this.config.getConfig();
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(
+      config.phoneNumberId
+    )}/register`;
+
+    const res = await this._request(
+      "POST",
+      url,
+      {
+        messaging_product: "whatsapp",
+        pin: pinValidation.pin,
+      },
+      {},
+      0,
+      { retryTransient: false }
+    );
+
+    if (!res.success) {
+      return {
+        ...res,
+        pinMismatch: res.code === 133005,
+        rateLimitedRegistration:
+          res.code === 133008 || res.code === 133009 || res.code === 133016,
+      };
+    }
+
+    return res;
+  }
+
+  /**
+   * Define ou altera o PIN de verificação em duas etapas (6 dígitos) de uma linha na Meta Cloud API.
+   * Na Cloud API, este endpoint permite redefinir o PIN de uma linha ativa sem exigir o PIN anterior.
+   * @param {string} newPin - Novo PIN com exatamente 6 dígitos numéricos
+   * @returns {Promise<{ success: boolean, data?: object, error?: string, code?: number|null, subcode?: number|null, fbtraceId?: string|null, pinMismatch?: boolean }>}
+   */
+  async setTwoStepVerificationPin(newPin) {
+    const pinValidation = validateTwoStepPin(newPin);
+    if (!pinValidation.valid) {
+      return { success: false, error: pinValidation.error, code: "INVALID_PIN" };
+    }
+
+    const config = this.config.getConfig();
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(config.phoneNumberId)}`;
+
+    const res = await this._request(
+      "POST",
+      url,
+      { pin: pinValidation.pin },
+      {},
+      0,
+      { retryTransient: false }
+    );
+
+    if (!res.success) {
+      return {
+        ...res,
+        pinMismatch: res.code === 133005,
+      };
+    }
+
+    return res;
+  }
 }
 
 // Exporta instância singleton
@@ -1313,6 +1561,7 @@ module.exports = {
   metaApiClient,
   normalizePhoneNumber,
   parseMetaErrorMessage,
+  validateTwoStepPin,
   validateTemplateDefinition,
   normalizeTemplateText,
   sanitizeTemplateComponents,

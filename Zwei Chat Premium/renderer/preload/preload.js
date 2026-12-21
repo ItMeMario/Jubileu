@@ -10,6 +10,14 @@ contextBridge.exposeInMainWorld("zweiPremiumApi", {
   testConnection: (config) => ipcRenderer.invoke("meta:test-connection", config),
   getAccountHealth: () => ipcRenderer.invoke("meta:get-account-health"),
 
+  // Registro de Número (PENDING -> CONNECTED) & Gestão de PIN 2FA
+  registerPhoneNumber: (pin) => ipcRenderer.invoke("meta:register-phone-number", pin),
+  changeTwoStepPin: (newPin) => ipcRenderer.invoke("meta:change-two-step-pin", newPin),
+  getSavedPinStatus: () => ipcRenderer.invoke("meta:get-saved-pin-status"),
+  revealSavedPin: () => ipcRenderer.invoke("meta:reveal-saved-pin"),
+  clearSavedPin: () => ipcRenderer.invoke("meta:clear-saved-pin"),
+  openWhatsAppManager: () => ipcRenderer.invoke("meta:open-whatsapp-manager"),
+
   // Perfil Comercial do WhatsApp Business
   getBusinessProfile: (options) => ipcRenderer.invoke("meta:get-business-profile", options),
   updateBusinessProfile: (profileData) => ipcRenderer.invoke("meta:update-business-profile", profileData),

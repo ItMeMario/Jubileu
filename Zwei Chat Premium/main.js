@@ -134,6 +134,40 @@ function registerIpcHandlers() {
     return metaAccountService.checkConnectionStatus();
   });
 
+  // Registro na Meta Cloud API (PENDING -> CONNECTED) & Gestão de PIN 2FA (cofre DPAPI local)
+  ipcMain.handle("meta:register-phone-number", async (_event, pin) => {
+    const res = await metaAccountService.registerPhoneNumber(pin);
+    if (res && res.success) {
+      metaProfileService.clearCache();
+    }
+    return res;
+  });
+
+  ipcMain.handle("meta:change-two-step-pin", async (_event, newPin) => {
+    return metaAccountService.changeTwoStepPin(newPin);
+  });
+
+  ipcMain.handle("meta:get-saved-pin-status", () => {
+    return metaAccountService.getSavedPinStatus();
+  });
+
+  ipcMain.handle("meta:reveal-saved-pin", () => {
+    return metaAccountService.revealSavedPin();
+  });
+
+  ipcMain.handle("meta:clear-saved-pin", () => {
+    return metaAccountService.clearSavedPin();
+  });
+
+  ipcMain.handle("meta:open-whatsapp-manager", async () => {
+    const url = metaAccountService.getWhatsAppManagerRecoveryUrl();
+    if (typeof url === "string" && url.startsWith("https://business.facebook.com/")) {
+      await shell.openExternal(url);
+      return { success: true, url };
+    }
+    return { success: false, error: "URL oficial do WhatsApp Manager inválida." };
+  });
+
   // Perfil Comercial do WhatsApp Business (Meta Cloud API)
   ipcMain.handle("meta:get-business-profile", async (_event, options) => {
     return metaProfileService.getProfile(options || {});

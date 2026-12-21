@@ -73,16 +73,37 @@
     <div class="card connected-card" id="view-connected" style="display: none;">
       <div class="connected-header">
         <div class="connected-badge-wrapper">
-          <span class="status-pill status-green">
+          <span class="status-pill status-green" id="conn-status-pill">
             <span class="status-dot"></span> WhatsApp Conectado e Operacional
           </span>
         </div>
         <div class="connected-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-manage-pin" style="display: none;">
+            🔐 Gerenciar PIN
+          </button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-settings-status">
             🔄 Atualizar Diagnóstico
           </button>
           <button type="button" class="btn btn-danger btn-sm" id="btn-disconnect-account">
             Desvincular Número
+          </button>
+        </div>
+      </div>
+
+      <!-- Aviso e ativação direta quando o número está PENDING na Meta Cloud API -->
+      <div class="pending-registration-banner" id="conn-pending-banner" style="display: none;">
+        <div class="pending-banner-content">
+          <div class="pending-banner-title">⚠️ Registro pendente na Meta Cloud API (PENDING)</div>
+          <p class="pending-banner-desc">
+            Seu número foi vinculado, mas ainda falta concluir o registro com um PIN de 6 dígitos (verificação em duas etapas) para liberar a edição de perfil comercial e o envio de mensagens.
+          </p>
+        </div>
+        <div class="pending-banner-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-activate-pending-phone">
+            🔐 Ativar Número na Cloud API
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-pending-forgot-pin">
+            ❓ Esqueci meu PIN
           </button>
         </div>
       </div>

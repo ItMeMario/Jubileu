@@ -28,8 +28,6 @@ const DEFAULT_VERTICAL_OPTIONS = [
   { value: "MATRIMONY_SERVICE", label: "Serviços de Relacionamento / Matrimônio" },
   { value: "ONLINE_GAMBLING", label: "Jogos e Apostas Online" },
   { value: "PHYSICAL_GAMBLING", label: "Jogos e Apostas Presenciais" },
-  { value: "NOT_A_BIZ", label: "Não é uma empresa" },
-  { value: "UNDEFINED", label: "Não definido" },
 ];
 
 const MAX_RAW_FILE_BYTES = 20 * 1024 * 1024; // 20 MB pré-redimensionamento
@@ -157,40 +155,20 @@ function processProfileImageFile(file) {
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
 
-        // Se for JPEG, preenche fundo branco antes de desenhar
-        if (!isPng) {
-          ctx.fillStyle = "#ffffff";
-          ctx.fillRect(0, 0, targetPx, targetPx);
-        }
+        // Sempre preenche fundo branco e exporta em JPEG baseline sRGB compacto:
+        // evita rejeições de canal alfa/PNG e evita arquivos > 1 MB que geram múltiplos handles no Resumable Upload.
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, targetPx, targetPx);
 
         ctx.drawImage(img, sx, sy, squareSize, squareSize, 0, 0, targetPx, targetPx);
 
-        let outputMime = isPng ? "image/png" : "image/jpeg";
-        let dataUrl =
-          outputMime === "image/png"
-            ? canvas.toDataURL("image/png")
-            : canvas.toDataURL("image/jpeg", 0.92);
-
+        const outputMime = "image/jpeg";
+        let dataUrl = canvas.toDataURL("image/jpeg", 0.92);
         let byteLength = estimateBase64Bytes(dataUrl);
-
-        // Se PNG ficar muito pesado (> 4.5 MB), converte para JPEG de alta qualidade
-        if (outputMime === "image/png" && byteLength > 4.5 * 1024 * 1024) {
-          const fallbackCanvas = document.createElement("canvas");
-          fallbackCanvas.width = targetPx;
-          fallbackCanvas.height = targetPx;
-          const fbCtx = fallbackCanvas.getContext("2d");
-          fbCtx.fillStyle = "#ffffff";
-          fbCtx.fillRect(0, 0, targetPx, targetPx);
-          fbCtx.drawImage(canvas, 0, 0);
-          outputMime = "image/jpeg";
-          dataUrl = fallbackCanvas.toDataURL("image/jpeg", 0.9);
-          byteLength = estimateBase64Bytes(dataUrl);
-        }
 
         // Reduz qualidade JPEG progressivamente caso ainda exceda o limite da Meta
         let quality = 0.85;
         while (byteLength > META_PHOTO_MAX_BYTES && quality >= 0.45) {
-          outputMime = "image/jpeg";
           dataUrl = canvas.toDataURL("image/jpeg", quality);
           byteLength = estimateBase64Bytes(dataUrl);
           quality -= 0.1;
@@ -208,11 +186,10 @@ function processProfileImageFile(file) {
             .replace(/\.[^.]+$/, "")
             .replace(/[^a-zA-Z0-9_-]/g, "_")
             .slice(0, 36) || "profile";
-        const ext = outputMime === "image/png" ? "png" : "jpg";
 
         resolve({
           base64: dataUrl,
-          fileName: `${baseName}.${ext}`,
+          fileName: `${baseName}.jpg`,
           mimeType: outputMime,
           width: targetPx,
           height: targetPx,
@@ -237,8 +214,10 @@ function processProfileImageFile(file) {
 /**
  * Cria e inicializa o controlador do Perfil Comercial do WhatsApp na aba Configurações
  * @param {object} api - window.zweiPremiumApi
+ * @param {object} [callbacks={}]
+ * @param {Function} [callbacks.onRequestActivatePhone] - Callback para abrir o modal de ativação/PIN quando o número estiver PENDING
  */
-export function initBusinessProfile(api) {
+export function initBusinessProfile(api, callbacks = {}) {
   const card = $("#card-business-profile");
   const form = $("#form-business-profile");
   const statusBanner = $("#profile-status-banner");
@@ -300,6 +279,8 @@ export function initBusinessProfile(api) {
       phoneNumberId: "",
       verifiedName: "",
       displayPhoneNumber: "",
+      phoneStatus: "",
+      platformType: "",
     },
     verticalOptions: [...DEFAULT_VERTICAL_OPTIONS],
     savedSnapshot: {
@@ -350,8 +331,9 @@ export function initBusinessProfile(api) {
     return match ? match.label : upper;
   }
 
-  function setStatusBanner(message = "", type = "info") {
+  function setStatusBanner(message = "", type = "info", action = null) {
     if (!statusBanner) return;
+    statusBanner.innerHTML = "";
     if (!message) {
       statusBanner.style.display = "none";
       statusBanner.textContent = "";
@@ -359,7 +341,26 @@ export function initBusinessProfile(api) {
       return;
     }
     statusBanner.className = `profile-status-banner banner-${type}`;
-    statusBanner.textContent = message;
+    if (action && typeof action.onClick === "function" && action.label) {
+      const row = document.createElement("div");
+      row.className = "profile-banner-action-row";
+
+      const msgSpan = document.createElement("span");
+      msgSpan.textContent = message;
+      row.appendChild(msgSpan);
+
+      const actionBtn = document.createElement("button");
+      actionBtn.type = "button";
+      actionBtn.className = "btn btn-primary btn-sm";
+      actionBtn.id = "btn-profile-banner-activate-phone";
+      actionBtn.textContent = action.label;
+      actionBtn.addEventListener("click", action.onClick);
+      row.appendChild(actionBtn);
+
+      statusBanner.appendChild(row);
+    } else {
+      statusBanner.textContent = message;
+    }
     statusBanner.style.display = "block";
   }
 
@@ -407,6 +408,11 @@ export function initBusinessProfile(api) {
     if (state.pendingPicture) return true;
     const curr = getCurrentFormValues();
     const snap = state.savedSnapshot;
+    const currSites = curr.websites.filter(Boolean);
+    const snapSites = (snap.websites || []).filter(Boolean);
+    const websitesChanged =
+      currSites.length !== snapSites.length ||
+      currSites.some((site, idx) => site !== snapSites[idx]);
 
     return (
       curr.about !== snap.about ||
@@ -414,8 +420,7 @@ export function initBusinessProfile(api) {
       curr.vertical !== snap.vertical ||
       curr.address !== snap.address ||
       curr.email !== snap.email ||
-      curr.websites[0] !== (snap.websites[0] || "") ||
-      curr.websites[1] !== (snap.websites[1] || "")
+      websitesChanged
     );
   }
 
@@ -653,7 +658,27 @@ export function initBusinessProfile(api) {
         if (photoInput) photoInput.value = "";
 
         applySnapshotToForm(state.savedSnapshot);
-        setStatusBanner("");
+        const platformType = String(state.accountMeta.platformType || "").toUpperCase();
+        const phoneStatus = String(state.accountMeta.phoneStatus || "").toUpperCase();
+        if (platformType === "SMB") {
+          setStatusBanner(
+            "⚠️ Este número está em modo Coexistência (vinculado ao app WhatsApp Business no celular). A Meta pode restringir ou ignorar alterações de perfil feitas via API — se ocorrer erro, edite foto e descrição diretamente no celular.",
+            "info"
+          );
+        } else if (phoneStatus === "PENDING") {
+          setStatusBanner(
+            "⚠️ Este número aparece como PENDING (pendente de registro) na Meta Cloud API. Ative o número com seu PIN de 6 dígitos para liberar alterações no perfil.",
+            "info",
+            typeof callbacks.onRequestActivatePhone === "function"
+              ? {
+                  label: "🔐 Ativar Número Agora",
+                  onClick: () => callbacks.onRequestActivatePhone(),
+                }
+              : null
+          );
+        } else {
+          setStatusBanner("");
+        }
       } else {
         const errMsg = res?.error || "Não foi possível carregar o perfil comercial da Meta.";
         setStatusBanner(`⚠️ ${errMsg}`, "error");
@@ -671,6 +696,8 @@ export function initBusinessProfile(api) {
     phoneNumberId = "",
     verifiedName = "",
     displayPhoneNumber = "",
+    phoneStatus = "",
+    platformType = "",
   }) {
     const wasConnected = state.isConnected;
     const prevPhoneId = state.accountMeta.phoneNumberId;
@@ -681,6 +708,8 @@ export function initBusinessProfile(api) {
       phoneNumberId: phoneNumberId || "",
       verifiedName: verifiedName || "",
       displayPhoneNumber: displayPhoneNumber || "",
+      phoneStatus: phoneStatus || "",
+      platformType: platformType || "",
     };
 
     if (!card) return;
@@ -834,16 +863,34 @@ export function initBusinessProfile(api) {
       }
 
       const curr = getCurrentFormValues();
+      const snap = state.savedSnapshot;
       const hadPendingPhoto = Boolean(state.pendingPicture);
 
-      const payload = {
-        about: curr.about,
-        description: curr.description,
-        vertical: curr.vertical,
-        address: curr.address,
-        email: curr.email,
-        websites: curr.websites.filter(Boolean),
-      };
+      // Envia exclusivamente os campos que realmente mudaram (evita enviar campos vazios/intocados)
+      const payload = {};
+      if (curr.about !== snap.about) {
+        payload.about = curr.about;
+      }
+      if (curr.description !== snap.description) {
+        payload.description = curr.description;
+      }
+      if (curr.vertical !== snap.vertical) {
+        payload.vertical = curr.vertical;
+      }
+      if (curr.address !== snap.address) {
+        payload.address = curr.address;
+      }
+      if (curr.email !== snap.email) {
+        payload.email = curr.email;
+      }
+      const currSites = curr.websites.filter(Boolean);
+      const snapSites = (snap.websites || []).filter(Boolean);
+      const websitesChanged =
+        currSites.length !== snapSites.length ||
+        currSites.some((site, idx) => site !== snapSites[idx]);
+      if (websitesChanged) {
+        payload.websites = currSites;
+      }
 
       if (state.pendingPicture) {
         payload.picture = {
@@ -898,6 +945,7 @@ export function initBusinessProfile(api) {
 
           if (res.warning) {
             toastWarning("Perfil salvo com aviso", res.warning);
+            setFormFeedback(res.warning, "error");
           } else {
             toastSuccess(
               "Perfil atualizado no WhatsApp!",
@@ -905,8 +953,8 @@ export function initBusinessProfile(api) {
                 ? "Foto e informações comerciais atualizadas com sucesso na Meta."
                 : "As informações do seu perfil comercial foram salvas na Meta."
             );
+            setFormFeedback("Alterações sincronizadas com o WhatsApp Business.", "success");
           }
-          setFormFeedback("Alterações sincronizadas com o WhatsApp Business.", "success");
         } else {
           const errMsg = res?.error || "Não foi possível salvar o perfil comercial na Meta.";
           setFormFeedback(errMsg, "error");

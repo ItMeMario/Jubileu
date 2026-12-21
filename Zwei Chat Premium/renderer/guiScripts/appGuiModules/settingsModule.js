@@ -3,9 +3,33 @@
 
 import { $ } from "./domUtils.js";
 import { customAlert, customConfirm } from "../utils/confirmModal.js";
+import { openPinModal } from "../utils/pinModal.js";
 import { initBusinessProfile } from "./businessProfileModule.js";
 
 let businessProfileController = null;
+let latestAccountData = null;
+
+/**
+ * Abre o fluxo de Ativação/Gestão/Recuperação de PIN 2FA e sincroniza a tela ao concluir
+ */
+async function launchPinModalFlow(api, mode, extra = {}, callbacks = {}) {
+  const acct = extra.accountData || latestAccountData || {};
+  const result = await openPinModal(api, {
+    mode,
+    displayPhoneNumber: acct.displayPhoneNumber || "",
+    verifiedName: acct.verifiedName || "",
+    phoneStatus: acct.phoneStatus || "UNKNOWN",
+    postOnboarding: Boolean(extra.postOnboarding),
+  });
+
+  if (result && result.completed) {
+    await loadConfigForm(api);
+    if (typeof callbacks.onConfigSaved === "function") {
+      await callbacks.onConfigSaved();
+    }
+  }
+  return result;
+}
 
 /**
  * Atualiza o status visual e preenche os dados da conta na aba de Configurações
@@ -19,6 +43,10 @@ export async function loadConfigForm(api) {
   const settingsQuickStatus = $("#settings-quick-status");
 
   // Campos do estado conectado
+  const connStatusPill = $("#conn-status-pill");
+  const connPendingBanner = $("#conn-pending-banner");
+  const btnManagePin = $("#btn-manage-pin");
+  const connFooterNote = $("#view-connected .connected-footer-note span");
   const connVerifiedName = $("#conn-verified-name");
   const connDisplayPhone = $("#conn-display-phone");
   const connPhoneId = $("#conn-phone-id");
@@ -52,14 +80,52 @@ export async function loadConfigForm(api) {
 
     if (isConnected) {
       const data = health.data;
+      latestAccountData = data;
+      const phoneStatus = String(data.phoneStatus || "").toUpperCase();
+      const platformType = String(data.platformType || "").toUpperCase();
+      const isPendingCloudApi = phoneStatus === "PENDING" && platformType !== "SMB";
 
       // Exibe card de Conectado e oculta Onboarding
       if (viewDisconnected) viewDisconnected.style.display = "none";
       if (viewConnected) viewConnected.style.display = "block";
 
       if (settingsQuickStatus) {
-        settingsQuickStatus.className = "status-pill status-green";
-        settingsQuickStatus.innerHTML = '<span class="status-dot"></span> Conectado';
+        if (isPendingCloudApi) {
+          settingsQuickStatus.className = "status-pill status-yellow";
+          settingsQuickStatus.innerHTML = '<span class="status-dot"></span> Registro Pendente';
+        } else {
+          settingsQuickStatus.className = "status-pill status-green";
+          settingsQuickStatus.innerHTML = '<span class="status-dot"></span> Conectado';
+        }
+      }
+
+      if (connStatusPill) {
+        if (isPendingCloudApi) {
+          connStatusPill.className = "status-pill status-yellow";
+          connStatusPill.innerHTML = '<span class="status-dot"></span> Registro Pendente (PENDING)';
+        } else {
+          connStatusPill.className = "status-pill status-green";
+          connStatusPill.innerHTML = '<span class="status-dot"></span> WhatsApp Conectado e Operacional';
+        }
+      }
+
+      if (connPendingBanner) {
+        connPendingBanner.style.display = isPendingCloudApi ? "flex" : "none";
+      }
+
+      if (btnManagePin) {
+        if (platformType === "SMB") {
+          btnManagePin.style.display = "none";
+        } else {
+          btnManagePin.style.display = "inline-flex";
+          btnManagePin.textContent = isPendingCloudApi ? "🔐 Ativar Número (PIN)" : "🔐 Gerenciar PIN";
+        }
+      }
+
+      if (connFooterNote) {
+        connFooterNote.textContent = isPendingCloudApi
+          ? "⚠️ Conclua o registro acima com seu PIN de 6 dígitos para ativar disparos, respostas automáticas e edição de perfil."
+          : "💡 Seu robô está pronto para disparos em massa oficiais e atendimento automático.";
       }
 
       if (connVerifiedName) connVerifiedName.textContent = data.verifiedName || "Nome Comercial Registrado";
@@ -82,9 +148,15 @@ export async function loadConfigForm(api) {
           phoneNumberId: config?.phoneNumberId || "",
           verifiedName: data.verifiedName || "Nome Comercial Registrado",
           displayPhoneNumber: data.displayPhoneNumber || "",
+          phoneStatus: data.phoneStatus || "",
+          platformType: data.platformType || "",
         });
       }
+      return health;
     } else if (health && health.hasSavedCredentials && health.transientError) {
+      latestAccountData = health.data || null;
+      if (connPendingBanner) connPendingBanner.style.display = "none";
+      if (btnManagePin) btnManagePin.style.display = "none";
       // Credenciais existem e estão preservadas, mas houve falha temporária de rede/Meta:
       // NÃO retorna ao onboarding para evitar dar a impressão de desconexão
       if (viewDisconnected) viewDisconnected.style.display = "none";
@@ -108,7 +180,11 @@ export async function loadConfigForm(api) {
         connQualityRating.innerHTML =
           '<span class="status-pill status-yellow"><span class="status-dot"></span> RECONECTANDO</span>';
       }
+      return health;
     } else {
+      latestAccountData = null;
+      if (connPendingBanner) connPendingBanner.style.display = "none";
+      if (btnManagePin) btnManagePin.style.display = "none";
       // Exibe card de Onboarding e oculta Conectado
       if (viewDisconnected) viewDisconnected.style.display = "block";
       if (viewConnected) viewConnected.style.display = "none";
@@ -123,8 +199,10 @@ export async function loadConfigForm(api) {
       if (businessProfileController) {
         businessProfileController.setConnectionState({ isConnected: false });
       }
+      return health;
     }
   } catch (error) {
+    latestAccountData = null;
     console.error("Erro ao carregar status da conta nas configurações:", error);
     if (viewDisconnected) viewDisconnected.style.display = "block";
     if (viewConnected) viewConnected.style.display = "none";
@@ -146,13 +224,38 @@ export async function loadConfigForm(api) {
  */
 export function initSettings(api, callbacks = {}) {
   // Inicializa o sub-módulo de Edição de Perfil Comercial do WhatsApp
-  businessProfileController = initBusinessProfile(api);
+  businessProfileController = initBusinessProfile(api, {
+    onRequestActivatePhone: () => launchPinModalFlow(api, "register", {}, callbacks),
+  });
 
-  // Botões de Onboarding e Conexão Comercial
+  // Botões de Onboarding, Registro/PIN 2FA e Conexão Comercial
   const btnStartOnboarding = $("#btn-start-onboarding");
   const btnOnboardingText = $("#btn-onboarding-text");
   const btnRefreshSettings = $("#btn-refresh-settings-status");
   const btnDisconnectAccount = $("#btn-disconnect-account");
+  const btnManagePin = $("#btn-manage-pin");
+  const btnActivatePendingPhone = $("#btn-activate-pending-phone");
+  const btnPendingForgotPin = $("#btn-pending-forgot-pin");
+
+  if (btnManagePin) {
+    btnManagePin.addEventListener("click", async () => {
+      const isPending =
+        String(latestAccountData?.phoneStatus || "").toUpperCase() === "PENDING";
+      await launchPinModalFlow(api, isPending ? "register" : "change", {}, callbacks);
+    });
+  }
+
+  if (btnActivatePendingPhone) {
+    btnActivatePendingPhone.addEventListener("click", async () => {
+      await launchPinModalFlow(api, "register", {}, callbacks);
+    });
+  }
+
+  if (btnPendingForgotPin) {
+    btnPendingForgotPin.addEventListener("click", async () => {
+      await launchPinModalFlow(api, "recover", {}, callbacks);
+    });
+  }
 
   // Accordion do Modo Técnico
   const toggleTechnicalMode = $("#toggle-technical-mode");
@@ -184,10 +287,25 @@ export function initSettings(api, callbacks = {}) {
         const res = await api.startEmbeddedSignup();
 
         if (res && res.success) {
-          await customAlert("✅ WhatsApp Comercial conectado e verificado com sucesso!");
-          await loadConfigForm(api);
+          const latestHealth = await loadConfigForm(api);
           if (typeof callbacks.onConfigSaved === "function") {
             await callbacks.onConfigSaved();
+          }
+
+          const acct = latestHealth?.data || res.data?.health || {};
+          const isPendingCloudApi =
+            String(acct.phoneStatus || "").toUpperCase() === "PENDING" &&
+            String(acct.platformType || "").toUpperCase() !== "SMB";
+
+          if (isPendingCloudApi) {
+            await launchPinModalFlow(
+              api,
+              "register",
+              { postOnboarding: true, accountData: acct },
+              callbacks
+            );
+          } else {
+            await customAlert("✅ WhatsApp Comercial conectado e verificado com sucesso!");
           }
         } else if (res && res.cancelled) {
           // Usuário fechou o diálogo sem concluir

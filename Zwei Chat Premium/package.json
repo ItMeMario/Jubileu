@@ -1,6 +1,6 @@
 {
   "name": "zwei-chat-premium",
-  "version": "1.0.2",
+  "version": "1.0.4",
   "description": "Zwei Chat Premium - Versão Corporativa com Meta WhatsApp Cloud API e Firebase",
   "main": "main.js",
   "scripts": {
