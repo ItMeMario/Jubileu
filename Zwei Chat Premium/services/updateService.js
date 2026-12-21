@@ -245,7 +245,7 @@ class UpdateService {
   constructor() {
     this.initialized = false;
     this.isPackaged = false;
-    this.currentVersion = "1.0.1";
+    this.currentVersion = "1.0.2";
     this.autoUpdater = null;
     this.CancellationToken = null;
     this.cancellationToken = null;
@@ -263,7 +263,7 @@ class UpdateService {
 
     this.state = {
       status: "idle", // idle | checking | up_to_date | available | downloading | verifying | backing_up | installing | error
-      currentVersion: "1.0.1",
+      currentVersion: "1.0.2",
       isPackaged: false,
       cloudSynced: false,
       updateAvailable: false,
@@ -352,9 +352,9 @@ class UpdateService {
 
   _readPackageVersion() {
     try {
-      return require("../package.json").version || "1.0.1";
+      return require("../package.json").version || "1.0.2";
     } catch (_e) {
-      return "1.0.1";
+      return "1.0.2";
     }
   }
 

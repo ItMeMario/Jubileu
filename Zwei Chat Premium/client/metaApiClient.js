@@ -1143,7 +1143,37 @@ class MetaApiClient {
     }
 
     const cleanSessionId = String(uploadSessionId || "").trim().replace(/^\/+/, "");
-    if (!cleanSessionId || /[\s\\?#]/.test(cleanSessionId) || cleanSessionId.includes("..")) {
+    // A Meta retorna session IDs no formato "upload:<token>?sig=<assinatura>", contendo '?' e '&'.
+    // Validamos o prefixo oficial "upload:", bloqueamos traversal/whitespace/fragmento e garantimos mesma origem da Graph API.
+    if (
+      !cleanSessionId ||
+      !cleanSessionId.startsWith("upload:") ||
+      /[\s\\#]/.test(cleanSessionId) ||
+      cleanSessionId.includes("..")
+    ) {
+      return {
+        success: false,
+        error: "ID de sessão de upload inválido.",
+      };
+    }
+
+    const baseUrl = this.config.getApiBaseUrl();
+    let url = "";
+    try {
+      const parsedBase = new URL(baseUrl);
+      const parsedTarget = new URL(`${baseUrl}/${cleanSessionId}`);
+      const expectedPrefix = `${parsedBase.pathname.replace(/\/+$/, "")}/upload:`;
+      if (
+        parsedTarget.origin !== parsedBase.origin ||
+        !parsedTarget.pathname.startsWith(expectedPrefix)
+      ) {
+        return {
+          success: false,
+          error: "ID de sessão de upload inválido.",
+        };
+      }
+      url = parsedTarget.toString();
+    } catch (_urlErr) {
       return {
         success: false,
         error: "ID de sessão de upload inválido.",
@@ -1165,7 +1195,6 @@ class MetaApiClient {
     }
 
     const config = this.config.getConfig();
-    const url = `${this.config.getApiBaseUrl()}/${cleanSessionId}`;
 
     try {
       const response = await axios({
@@ -1174,7 +1203,7 @@ class MetaApiClient {
         data: buf,
         headers: {
           Authorization: `OAuth ${config.accessToken}`,
-          file_offset: 0,
+          file_offset: "0",
           "Content-Type": "application/octet-stream",
         },
         maxBodyLength: BUSINESS_PROFILE_LIMITS.PHOTO_MAX_BYTES + 65536,
@@ -1184,8 +1213,9 @@ class MetaApiClient {
 
       rateLimiterService.resetBackoff();
 
-      const handle = response.data?.h;
-      if (!handle || typeof handle !== "string") {
+      const rawHandle = response.data?.h;
+      const handle = typeof rawHandle === "string" ? rawHandle.trim() : "";
+      if (!handle) {
         return {
           success: false,
           error: "Upload concluído, porém a Meta não retornou o handle da imagem (profile_picture_handle).",
