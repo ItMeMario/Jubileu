@@ -87,23 +87,37 @@ service cloud.firestore {
     match /licenses/{licenseKey} {
       // Permite validação pontual de uma chave pelo cliente autenticado
       allow get: if isAuthenticated();
-      // Bloqueia listagem de todas as chaves de licença no banco
+      // Bloqueia listagem geral de chaves de licença no banco
       allow list: if false;
-      // Criação, alteração arbitrária e exclusão restritas ao Admin SDK
-      allow write: if false;
+      // Criação e exclusão restritas ao Admin SDK
+      allow create, delete: if false;
+      // Ativação segura da licença (compatibilidade com Zwei Chat normal)
+      allow update: if isAuthenticated() &&
+        resource.data.status == "available" &&
+        request.resource.data.status == "active" &&
+        request.resource.data.usedByUid == request.auth.uid &&
+        request.resource.data.key == resource.data.key;
     }
 
     // =======================================================
-    // 2B. SISTEMA DE ATUALIZAÇÕES EM NUVEM (ZWEI CHAT PREMIUM)
+    // 2B. SISTEMA DE ATUALIZAÇÕES EM NUVEM (ZWEI CHAT + PREMIUM)
     // =======================================================
     match /app_config/{docId} {
-      // Clientes autenticados podem ler metadados de atualização (ex.: app_config/updates_premium)
-      allow get: if isAuthenticated();
+      // Metadados públicos de release do Premium (updates_premium) legíveis no boot;
+      // demais documentos de app_config exigem autenticação
+      allow get: if docId == 'updates_premium' || isAuthenticated();
       // Listagem e qualquer escrita bloqueadas para clientes (apenas Admin SDK publica)
       allow list, create, update, delete: if false;
     }
 
+    match /app_releases/{version} {
+      // Histórico de releases do Zwei Chat normal
+      allow get: if isAuthenticated();
+      allow list, create, update, delete: if false;
+    }
+
     match /app_releases_premium/{version} {
+      // Histórico de releases do Zwei Chat Premium
       allow get: if isAuthenticated();
       allow list, create, update, delete: if false;
     }
