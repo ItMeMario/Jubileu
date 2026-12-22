@@ -78,6 +78,9 @@
           </span>
         </div>
         <div class="connected-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-manage-phones">
+            📱 Trocar / Gerenciar Números
+          </button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-manage-pin" style="display: none;">
             🔐 Gerenciar PIN
           </button>
@@ -90,7 +93,26 @@
         </div>
       </div>
 
-      <!-- Aviso e ativação direta quando o número está PENDING na Meta Cloud API -->
+      <!-- Aviso crítico quando o Phone Number ID foi DELETADO/BANNED/DESCONECTADO/UNVERIFIED na Meta -->
+      <div class="deleted-phone-banner" id="conn-deleted-banner" style="display: none;">
+        <div class="pending-banner-content">
+          <div class="deleted-banner-title" id="conn-deleted-banner-title">⚠️ Atenção com este número na Meta</div>
+          <p class="deleted-banner-desc" id="conn-deleted-banner-desc"></p>
+        </div>
+        <div class="pending-banner-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-reconcile-replacement-phone" style="display: none;">
+            ✨ Reconectar ao Novo ID Detectado
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-verify-unverified-phone" style="display: none;">
+            📲 Verificar SMS / Ligação
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-open-phone-manager-from-banner">
+            📱 Trocar / Recadastrar Número
+          </button>
+        </div>
+      </div>
+
+      <!-- Aviso e ativação direta quando o número está PENDING/DISCONNECTED na Meta Cloud API -->
       <div class="pending-registration-banner" id="conn-pending-banner" style="display: none;">
         <div class="pending-banner-content">
           <div class="pending-banner-title">⚠️ Registro pendente na Meta Cloud API (PENDING)</div>
@@ -103,7 +125,7 @@
             🔐 Ativar Número na Cloud API
           </button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-pending-forgot-pin">
-            ❓ Esqueci meu PIN
+            ⚡ Esqueci / Redefinir PIN
           </button>
         </div>
       </div>

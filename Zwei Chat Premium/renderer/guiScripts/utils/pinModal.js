@@ -1,7 +1,8 @@
 // renderer/guiScripts/utils/pinModal.js
-// Modal seguro para Ativação de Número na Meta Cloud API (PENDING -> CONNECTED),
-// Troca/Redefinição de PIN 2FA (6 dígitos), Cofre Local DPAPI e Fluxo de Recuperação de PIN Esquecido.
-// Construído 100% via DOM API (textContent / createElement) — zero innerHTML com dados dinâmicos.
+// Modal seguro API-First para Ativação de Número na Meta Cloud API (PENDING/DISCONNECTED -> CONNECTED),
+// Troca/Redefinição de PIN 2FA (6 dígitos), Cofre Local DPAPI e Recuperação de PIN Esquecido
+// (tentando sempre via API dentro do Zwei Chat Premium e deixando WhatsApp Manager apenas como último recurso).
+// Construído 100% via DOM API (textContent / createElement) — zero innerHTML.
 
 import { toastSuccess, toastError, toastWarning } from "./toastNotification.js";
 
@@ -45,7 +46,7 @@ function formatSavedDate(isoStr) {
 }
 
 /**
- * Abre o modal de Gestão de PIN 2FA / Ativação Cloud API.
+ * Abre o modal de Gestão de PIN 2FA / Ativação Cloud API (API-First).
  *
  * @param {object} api - window.zweiPremiumApi
  * @param {object} [options={}]
@@ -53,18 +54,22 @@ function formatSavedDate(isoStr) {
  * @param {string} [options.displayPhoneNumber=""]
  * @param {string} [options.verifiedName=""]
  * @param {string} [options.phoneStatus="UNKNOWN"]
+ * @param {string} [options.phoneState="UNKNOWN"]
  * @param {boolean} [options.postOnboarding=false]
- * @returns {Promise<{ completed: boolean, action?: string, cancelled?: boolean }>}
+ * @returns {Promise<{ completed: boolean, action?: string, nextAction?: string, cancelled?: boolean }>}
  */
 export function openPinModal(api, options = {}) {
   return new Promise((resolve) => {
-    const isPendingPhone = String(options.phoneStatus || "").toUpperCase() === "PENDING";
+    const effectiveState = String(options.phoneState || options.phoneStatus || "").toUpperCase();
+    const needsRegistration =
+      effectiveState === "PENDING" || effectiveState === "DISCONNECTED" || effectiveState === "OFFLINE";
+
     const initialMode =
       options.mode === "recover"
         ? "recover"
-        : options.mode === "change" && !isPendingPhone
+        : options.mode === "change" && !needsRegistration
           ? "change"
-          : isPendingPhone
+          : needsRegistration
             ? "register"
             : options.mode || "change";
 
@@ -77,7 +82,8 @@ export function openPinModal(api, options = {}) {
     let revealedPin = "";
     let savedPinStatus = { hasSavedPin: false, updatedAt: null, source: null };
     let errorMessage = "";
-    let showMismatchRecoveryCta = false;
+    let errorAction = null; // "recover_api" | "open_phone_manager" | "open_phone_verify" | null
+    let showLastResortGuide = false;
     let isClosed = false;
 
     const overlay = el("div", { className: "modal-overlay pin-modal-overlay" });
@@ -140,61 +146,64 @@ export function openPinModal(api, options = {}) {
 
     function buildVaultCard(onUsePinCallback) {
       const box = el("div", { className: "pin-vault-box" });
-      const titleRow = el("div", { className: "pin-vault-header" }, [
-        el("span", { className: "pin-vault-title", textContent: "🔒 Cofre Local de PIN (criptografado no Windows)" }),
-      ]);
-      box.appendChild(titleRow);
+      box.appendChild(
+        el("div", { className: "pin-vault-header" }, [
+          el("span", {
+            className: "pin-vault-title",
+            textContent: "🔒 Cofre Local de PIN (criptografado no Windows)",
+          }),
+        ])
+      );
 
       if (!savedPinStatus.hasSavedPin) {
         box.appendChild(
           el("p", {
             className: "pin-vault-empty",
             textContent:
-              "Nenhum PIN salvo neste computador ainda. Ao registrar ou alterar seu PIN aqui, ele ficará salvo com criptografia local para consulta futura caso você esqueça.",
+              "Nenhum PIN salvo neste computador ainda. Ao registrar ou alterar seu PIN aqui, ele ficará salvo com criptografia local para consulta futura.",
           })
         );
         return box;
       }
 
       const formattedDate = formatSavedDate(savedPinStatus.updatedAt);
-      const pinDisplay = el("div", { className: "pin-vault-code-row" }, [
-        el("code", {
-          className: "pin-vault-code",
-          textContent: revealedPin ? revealedPin : "••••••",
-        }),
-        formattedDate
-          ? el("span", {
-              className: "pin-vault-meta",
-              textContent: `Salvo em ${formattedDate}`,
-            })
-          : null,
-      ]);
-      box.appendChild(pinDisplay);
+      box.appendChild(
+        el("div", { className: "pin-vault-code-row" }, [
+          el("code", {
+            className: "pin-vault-code",
+            textContent: revealedPin ? revealedPin : "••••••",
+          }),
+          formattedDate
+            ? el("span", { className: "pin-vault-meta", textContent: `Salvo em ${formattedDate}` })
+            : null,
+        ])
+      );
 
       const actionsRow = el("div", { className: "pin-vault-actions" });
 
-      const btnReveal = el("button", {
-        type: "button",
-        className: "btn btn-secondary btn-sm",
-        textContent: revealedPin ? "🙈 Ocultar PIN" : "👁️ Mostrar PIN salvo",
-        onClick: async () => {
-          if (busy) return;
-          if (revealedPin) {
-            revealedPin = "";
-            render();
-            return;
-          }
-          if (!api || typeof api.revealSavedPin !== "function") return;
-          const res = await api.revealSavedPin();
-          if (res && res.success && res.pin) {
-            revealedPin = res.pin;
-            render();
-          } else {
-            toastError("Cofre de PIN", res?.error || "Não foi possível ler o PIN salvo.");
-          }
-        },
-      });
-      actionsRow.appendChild(btnReveal);
+      actionsRow.appendChild(
+        el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-sm",
+          textContent: revealedPin ? "🙈 Ocultar PIN" : "👁️ Mostrar PIN salvo",
+          onClick: async () => {
+            if (busy) return;
+            if (revealedPin) {
+              revealedPin = "";
+              render();
+              return;
+            }
+            if (!api || typeof api.revealSavedPin !== "function") return;
+            const res = await api.revealSavedPin();
+            if (res && res.success && res.pin) {
+              revealedPin = res.pin;
+              render();
+            } else {
+              toastError("Cofre de PIN", res?.error || "Não foi possível ler o PIN salvo.");
+            }
+          },
+        })
+      );
 
       if (revealedPin) {
         actionsRow.appendChild(
@@ -250,22 +259,138 @@ export function openPinModal(api, options = {}) {
       const box = el("div", { className: "pin-modal-error" }, [
         el("div", { textContent: errorMessage }),
       ]);
-      if (showMismatchRecoveryCta && currentMode !== "recover") {
+
+      if (errorAction === "recover_api" && currentMode !== "recover") {
         box.appendChild(
           el("button", {
             type: "button",
-            className: "btn btn-secondary btn-sm pin-error-recover-btn",
-            textContent: "❓ Esqueci meu PIN — Ver como redefinir",
+            className: "btn btn-primary btn-sm pin-error-recover-btn",
+            textContent: "⚡ Esqueci meu PIN — Redefinir direto pela API",
             onClick: () => {
               errorMessage = "";
-              showMismatchRecoveryCta = false;
+              errorAction = null;
+              draftPin = "";
+              draftConfirm = "";
+              showLastResortGuide = false;
               currentMode = "recover";
               render();
             },
           })
         );
+      } else if (errorAction === "open_phone_manager") {
+        box.appendChild(
+          el("button", {
+            type: "button",
+            className: "btn btn-primary btn-sm pin-error-recover-btn",
+            id: "pin-error-open-phone-manager",
+            textContent: "📱 Abrir Gerenciador de Números (Sincronizar / Recadastrar)",
+            onClick: () => close({ completed: false, nextAction: "open_phone_manager" }),
+          })
+        );
+      } else if (errorAction === "open_phone_verify") {
+        box.appendChild(
+          el("button", {
+            type: "button",
+            className: "btn btn-primary btn-sm pin-error-recover-btn",
+            id: "pin-error-open-phone-verify",
+            textContent: "📲 Verificar Número por SMS / Ligação Agora",
+            onClick: () => close({ completed: false, nextAction: "open_phone_verify" }),
+          })
+        );
       }
+
       return box;
+    }
+
+    function handleApiFailure(res, fallbackMsg) {
+      errorMessage = res?.error || fallbackMsg;
+      if (res?.code === "PHONE_DELETED" || res?.needsReconcileOrReadd || res?.phoneDeleted) {
+        errorAction = "open_phone_manager";
+      } else if (res?.code === "NEEDS_OTP_VERIFICATION" || res?.needsOtpVerification) {
+        errorAction = "open_phone_verify";
+      } else if (res?.pinMismatch || res?.code === 133005) {
+        errorAction = "recover_api";
+      } else {
+        errorAction = null;
+      }
+
+      if (res?.requiresWhatsAppManagerFallback) {
+        showLastResortGuide = true;
+      }
+    }
+
+    function renderLastResortSection() {
+      const wrap = el("div", { className: "pin-last-resort-box" });
+      wrap.appendChild(
+        el("div", {
+          className: "pin-last-resort-title",
+          textContent: "🛠️ Último recurso: Desativar 2FA no WhatsApp Manager",
+        })
+      );
+      wrap.appendChild(
+        el("p", {
+          className: "pin-modal-desc",
+          textContent:
+            "Quando a própria Meta bloqueia a redefinição via API por segurança (ex.: erro 133005 persistente ou trava de tentativas), desative a verificação em duas etapas no painel da Meta e volte para cadastrar o novo PIN aqui:",
+        })
+      );
+
+      wrap.appendChild(
+        el("ol", { className: "pin-recovery-steps" }, [
+          el("li", {
+            textContent: "Clique em 'Abrir WhatsApp Manager' abaixo para abrir a lista de números da sua conta Meta.",
+          }),
+          el("li", {
+            textContent: "Localize seu número comercial e clique no ícone de Engrenagem (Configurações).",
+          }),
+          el("li", {
+            textContent: "Abra 'Verificação em duas etapas' e clique em 'Desativar verificação em duas etapas'.",
+          }),
+          el("li", {
+            textContent:
+              "Confirme no link enviado pela Meta para o e-mail principal do Portfólio Empresarial.",
+          }),
+          el("li", {
+            textContent:
+              "Volte ao Zwei Chat Premium e informe seu novo PIN de 6 dígitos acima.",
+          }),
+        ])
+      );
+
+      wrap.appendChild(
+        el("div", {
+          className: "pin-recovery-warning",
+          textContent:
+            "⚠️ Evite testar vários PINs por tentativa e erro (a Meta pode aplicar bloqueio temporário 133008/133016). Se o número foi deletado na Meta, use o botão 'Gerenciar Números' no Zwei para sincronizar o novo ID ou recadastrar.",
+        })
+      );
+
+      wrap.appendChild(
+        el("div", { className: "pin-vault-actions" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            id: "pin-modal-btn-open-wm",
+            textContent: "🌐 Abrir WhatsApp Manager (Meta)",
+            onClick: async () => {
+              if (api && typeof api.openWhatsAppManager === "function") {
+                const res = await api.openWhatsAppManager();
+                if (!res || !res.success) {
+                  toastError("Aviso", res?.error || "Não foi possível abrir o navegador automaticamente.");
+                }
+              }
+            },
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            textContent: "📱 Trocar / Recadastrar Número no Zwei",
+            onClick: () => close({ completed: false, nextAction: "open_phone_manager" }),
+          }),
+        ])
+      );
+
+      return wrap;
     }
 
     function render() {
@@ -274,20 +399,18 @@ export function openPinModal(api, options = {}) {
       const phoneLabel = options.displayPhoneNumber || "Número conectado";
       const bizLabel = options.verifiedName ? `${options.verifiedName} • ${phoneLabel}` : phoneLabel;
 
-      // Cabeçalho
       const headerTitle =
         currentMode === "register"
           ? "🔐 Ativar Número na Meta Cloud API"
           : currentMode === "change"
             ? "🔐 Gerenciar PIN (Verificação em Duas Etapas)"
-            : "❓ Recuperar PIN Esquecido";
+            : "⚡ Redefinir PIN Esquecido (Direto pela API)";
 
       dialog.appendChild(el("h3", { textContent: headerTitle }));
       dialog.appendChild(el("div", { className: "pin-modal-account-pill", textContent: bizLabel }));
 
-      // Abas de navegação rápida no topo
       const tabs = el("div", { className: "pin-modal-tabs" });
-      if (isPendingPhone) {
+      if (needsRegistration) {
         tabs.appendChild(
           el("button", {
             type: "button",
@@ -296,7 +419,7 @@ export function openPinModal(api, options = {}) {
             onClick: () => {
               if (busy) return;
               errorMessage = "";
-              showMismatchRecoveryCta = false;
+              errorAction = null;
               draftPin = "";
               draftConfirm = "";
               currentMode = "register";
@@ -313,7 +436,7 @@ export function openPinModal(api, options = {}) {
             onClick: () => {
               if (busy) return;
               errorMessage = "";
-              showMismatchRecoveryCta = false;
+              errorAction = null;
               draftPin = "";
               draftConfirm = "";
               currentMode = "change";
@@ -322,15 +445,19 @@ export function openPinModal(api, options = {}) {
           })
         );
       }
+
       tabs.appendChild(
         el("button", {
           type: "button",
           className: `pin-modal-tab ${currentMode === "recover" ? "active" : ""}`,
-          textContent: "Esqueci meu PIN",
+          id: "pin-modal-tab-recover",
+          textContent: "Esqueci / Redefinir PIN",
           onClick: () => {
             if (busy) return;
             errorMessage = "";
-            showMismatchRecoveryCta = false;
+            errorAction = null;
+            draftPin = "";
+            draftConfirm = "";
             currentMode = "recover";
             render();
           },
@@ -339,12 +466,12 @@ export function openPinModal(api, options = {}) {
       dialog.appendChild(tabs);
 
       // =====================================================
-      // MODO 1: REGISTRAR / ATIVAR NÚMERO (PENDING -> CONNECTED)
+      // MODO 1: REGISTRAR / ATIVAR NÚMERO (PENDING/DISCONNECTED -> CONNECTED)
       // =====================================================
       if (currentMode === "register") {
         const introText = options.postOnboarding
-          ? "Seu WhatsApp foi vinculado com sucesso! Para finalizar a ativação (sair de PENDING para CONNECTED) e liberar a edição de perfil e disparos, informe um PIN de 6 dígitos para a verificação em duas etapas da Meta."
-          : "Este número está aguardando a conclusão do registro na Meta Cloud API (status PENDING). Informe o PIN de 6 dígitos desejado (ou o PIN já cadastrado anteriormente neste número) para ativá-lo agora.";
+          ? "Seu WhatsApp foi vinculado! Para finalizar a ativação (PENDING → CONNECTED) e liberar perfil comercial e disparos, informe um PIN de 6 dígitos para a verificação em duas etapas da Meta."
+          : "Informe o PIN de 6 dígitos desejado (ou o PIN já cadastrado anteriormente neste número) para concluir a ativação na Meta Cloud API.";
 
         dialog.appendChild(el("p", { className: "pin-modal-desc", textContent: introText }));
 
@@ -390,29 +517,25 @@ export function openPinModal(api, options = {}) {
 
         const form = el("form", { className: "pin-modal-form" });
 
-        const primaryRow = el("div", { className: "pin-field-group" }, [
-          el("div", { className: "pin-field-label-row" }, [
-            el("label", { for: "pin-modal-input-primary", textContent: "PIN de 6 dígitos (somente números)" }),
-            el("button", {
-              type: "button",
-              className: "pin-toggle-visibility",
-              textContent: showPins ? "🙈 Ocultar" : "👁️ Mostrar",
-              onClick: () => {
-                showPins = !showPins;
-                pinInput.type = showPins ? "text" : "password";
-                confirmInput.type = showPins ? "text" : "password";
-                render();
-              },
-            }),
-          ]),
-          pinInput,
-        ]);
-        form.appendChild(primaryRow);
+        form.appendChild(
+          el("div", { className: "pin-field-group" }, [
+            el("div", { className: "pin-field-label-row" }, [
+              el("label", { for: "pin-modal-input-primary", textContent: "PIN de 6 dígitos (somente números)" }),
+              el("button", {
+                type: "button",
+                className: "pin-toggle-visibility",
+                textContent: showPins ? "🙈 Ocultar" : "👁️ Mostrar",
+                onClick: () => {
+                  showPins = !showPins;
+                  render();
+                },
+              }),
+            ]),
+            pinInput,
+          ])
+        );
 
-        const existingCheckbox = el("input", {
-          type: "checkbox",
-          id: "pin-existing-toggle",
-        });
+        const existingCheckbox = el("input", { type: "checkbox", id: "pin-existing-toggle" });
         existingCheckbox.checked = skipConfirmForExisting;
         existingCheckbox.addEventListener("change", () => {
           skipConfirmForExisting = existingCheckbox.checked;
@@ -442,7 +565,7 @@ export function openPinModal(api, options = {}) {
           el("div", {
             className: "pin-modal-hint",
             textContent:
-              "🔒 O PIN será salvo localmente neste computador com criptografia do Windows para você poder consultá-lo depois se precisar.",
+              "🔒 O PIN será salvo localmente neste computador com criptografia do Windows para consulta futura.",
           })
         );
 
@@ -470,7 +593,7 @@ export function openPinModal(api, options = {}) {
           e.preventDefault();
           if (busy) return;
           errorMessage = "";
-          showMismatchRecoveryCta = false;
+          errorAction = null;
 
           const pin = sanitizePinInput(pinInput);
           if (!/^\d{6}$/.test(pin)) {
@@ -501,8 +624,7 @@ export function openPinModal(api, options = {}) {
               return;
             }
 
-            errorMessage = res?.error || "Não foi possível registrar o número na Meta Cloud API.";
-            showMismatchRecoveryCta = Boolean(res?.pinMismatch || res?.code === 133005);
+            handleApiFailure(res, "Não foi possível registrar o número na Meta Cloud API.");
             toastError("Falha ao ativar número", errorMessage);
           } catch (err) {
             errorMessage = err.message || "Erro inesperado ao registrar o número na Meta.";
@@ -521,7 +643,7 @@ export function openPinModal(api, options = {}) {
       }
 
       // =====================================================
-      // MODO 2: TROCAR / REDEFINIR PIN & COFRE (LINHA ATIVA)
+      // MODO 2: COFRE & TROCAR PIN (LINHA ATIVA CONNECTED)
       // =====================================================
       if (currentMode === "change") {
         dialog.appendChild(buildVaultCard(null));
@@ -530,7 +652,7 @@ export function openPinModal(api, options = {}) {
           el("p", {
             className: "pin-modal-desc",
             textContent:
-              "Quer trocar ou esqueceu o PIN da sua linha ativa? Na Meta Cloud API, você pode definir um novo PIN de 6 dígitos diretamente aqui — não é necessário informar o PIN anterior.",
+              "Na Meta Cloud API, você pode trocar ou redefinir o PIN de 6 dígitos da sua linha ativa diretamente por aqui — sem precisar digitar o PIN anterior.",
           })
         );
 
@@ -544,6 +666,7 @@ export function openPinModal(api, options = {}) {
           placeholder: "Novo PIN (6 dígitos)",
         });
         newPinInput.value = draftPin;
+
         const confirmNewInput = el("input", {
           type: showPins ? "text" : "password",
           className: "form-control prompt-input pin-digits-input",
@@ -615,7 +738,7 @@ export function openPinModal(api, options = {}) {
           e.preventDefault();
           if (busy) return;
           errorMessage = "";
-          showMismatchRecoveryCta = false;
+          errorAction = null;
 
           const newPin = sanitizePinInput(newPinInput);
           const confirmPin = sanitizePinInput(confirmNewInput);
@@ -645,8 +768,7 @@ export function openPinModal(api, options = {}) {
               return;
             }
 
-            errorMessage = res?.error || "Não foi possível alterar o PIN na Meta.";
-            showMismatchRecoveryCta = Boolean(res?.pinMismatch || res?.code === 133005);
+            handleApiFailure(res, "Não foi possível alterar o PIN na Meta.");
             toastError("Erro ao alterar PIN", errorMessage);
           } catch (err) {
             errorMessage = err.message || "Falha inesperada ao alterar o PIN na Meta.";
@@ -665,77 +787,178 @@ export function openPinModal(api, options = {}) {
       }
 
       // =====================================================
-      // MODO 3: RECUPERAR PIN ESQUECIDO (PASSO A PASSO OFICIAL)
+      // MODO 3: ESQUECI / REDEFINIR PIN — API-FIRST (WHATSAPP MANAGER SÓ COMO ÚLTIMO RECURSO)
       // =====================================================
       dialog.appendChild(
         el("p", {
           className: "pin-modal-desc",
-          textContent: isPendingPhone
-            ? "Quando um número PENDING já tinha um PIN anterior na Meta e ele foi esquecido (erro 133005), por segurança a Meta exige desativar a verificação em duas etapas no WhatsApp Manager via confirmação por e-mail."
-            : "Se você esqueceu o PIN atual e sua linha já está CONNECTED, você pode simplesmente redefinir um novo PIN na aba 'Cofre & Trocar PIN'. Se precisar desativar a verificação em duas etapas ou destravar a conta na Meta, siga os passos abaixo:",
+          textContent:
+            "Esqueceu o PIN? Primeiro o Zwei tenta sobrescrever o PIN e ativar sua linha diretamente via API da Meta (sem pedir o PIN antigo e sem precisar abrir o WhatsApp Manager).",
         })
       );
 
-      const stepsList = el("ol", { className: "pin-recovery-steps" }, [
-        el("li", {
-          textContent: "Clique em 'Abrir WhatsApp Manager' abaixo para abrir a lista de números da sua conta Meta.",
-        }),
-        el("li", {
-          textContent: "Localize seu número comercial e clique no ícone de Engrenagem (Configurações).",
-        }),
-        el("li", {
-          textContent: "Abra a aba 'Verificação em duas etapas' e clique em 'Desativar verificação em duas etapas'.",
-        }),
-        el("li", {
-          textContent:
-            "A Meta enviará um link de confirmação para o e-mail principal do Portfólio Empresarial — abra o e-mail e confirme a desativação.",
-        }),
-        el("li", {
-          textContent:
-            "Volte para o Zwei Chat Premium, escolha um novo PIN de 6 dígitos e clique em 'Ativar Número na Cloud API'.",
-        }),
-      ]);
-      dialog.appendChild(stepsList);
+      if (savedPinStatus.hasSavedPin) {
+        dialog.appendChild(
+          buildVaultCard((savedPin) => {
+            draftPin = savedPin;
+            draftConfirm = savedPin;
+            render();
+          })
+        );
+      }
 
-      dialog.appendChild(
-        el("div", {
-          className: "pin-recovery-warning",
-          textContent:
-            "⚠️ Dica de segurança: evite tentar adivinhar vários PINs em sequência (a Meta pode aplicar bloqueio temporário por erro 133008/133016). Se a aba 'Verificação em duas etapas' não aparecer no WhatsApp Manager, a conta pode estar no novo modelo sem PIN ou exigir desbloqueio pelo Suporte Meta.",
-        })
-      );
+      const resetPinInput = el("input", {
+        type: showPins ? "text" : "password",
+        className: "form-control prompt-input pin-digits-input",
+        id: "pin-modal-input-reset",
+        inputmode: "numeric",
+        autocomplete: "one-time-code",
+        maxlength: "6",
+        placeholder: "Novo PIN (6 dígitos)",
+      });
+      resetPinInput.value = draftPin;
 
-      const btnOpenMeta = el("button", {
-        type: "button",
-        className: "btn btn-primary",
-        id: "pin-modal-btn-open-wm",
-        textContent: "🌐 Abrir WhatsApp Manager (Meta)",
-        onClick: async () => {
-          if (api && typeof api.openWhatsAppManager === "function") {
-            const res = await api.openWhatsAppManager();
-            if (!res || !res.success) {
-              toastError("Aviso", res?.error || "Não foi possível abrir o navegador automaticamente.");
-            }
-          }
-        },
+      const resetConfirmInput = el("input", {
+        type: showPins ? "text" : "password",
+        className: "form-control prompt-input pin-digits-input",
+        id: "pin-modal-input-reset-confirm",
+        inputmode: "numeric",
+        autocomplete: "one-time-code",
+        maxlength: "6",
+        placeholder: "Repita o novo PIN",
+      });
+      resetConfirmInput.value = draftConfirm;
+
+      resetPinInput.addEventListener("input", () => {
+        draftPin = sanitizePinInput(resetPinInput);
+      });
+      resetConfirmInput.addEventListener("input", () => {
+        draftConfirm = sanitizePinInput(resetConfirmInput);
       });
 
-      const btnBack = el("button", {
+      const resetForm = el("form", { className: "pin-modal-form" }, [
+        el("div", { className: "pin-field-group" }, [
+          el("div", { className: "pin-field-label-row" }, [
+            el("label", { for: "pin-modal-input-reset", textContent: "Defina um novo PIN de 6 dígitos" }),
+            el("button", {
+              type: "button",
+              className: "pin-toggle-visibility",
+              textContent: showPins ? "🙈 Ocultar" : "👁️ Mostrar",
+              onClick: () => {
+                showPins = !showPins;
+                render();
+              },
+            }),
+          ]),
+          resetPinInput,
+        ]),
+        el("div", { className: "pin-field-group" }, [
+          el("label", { for: "pin-modal-input-reset-confirm", textContent: "Confirmar novo PIN (6 dígitos)" }),
+          resetConfirmInput,
+        ]),
+      ]);
+
+      const errNode = renderErrorBlock();
+      if (errNode) resetForm.appendChild(errNode);
+
+      const btnResetApi = el("button", {
+        type: "submit",
+        className: "btn btn-primary",
+        id: "pin-modal-btn-reset-api",
+        textContent: busy ? "⏳ Redefinindo via API da Meta..." : "⚡ Redefinir PIN via API Agora",
+      });
+      if (busy) btnResetApi.disabled = true;
+
+      resetForm.appendChild(
+        el("div", { className: "modal-buttons" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-secondary",
+            textContent: "Fechar",
+            onClick: () => {
+              if (!busy) close({ completed: false, cancelled: true });
+            },
+          }),
+          btnResetApi,
+        ])
+      );
+
+      resetForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (busy) return;
+        errorMessage = "";
+        errorAction = null;
+
+        const newPin = sanitizePinInput(resetPinInput);
+        const confirmPin = sanitizePinInput(resetConfirmInput);
+
+        if (!/^\d{6}$/.test(newPin)) {
+          errorMessage = "Informe exatamente 6 dígitos numéricos para o novo PIN.";
+          render();
+          return;
+        }
+        if (newPin !== confirmPin) {
+          errorMessage = "Os dois campos do novo PIN não coincidem.";
+          render();
+          return;
+        }
+
+        busy = true;
+        render();
+
+        try {
+          const resetFn =
+            typeof api.resetAndRegisterPin === "function"
+              ? api.resetAndRegisterPin
+              : api.changeTwoStepPin;
+          const res = await resetFn(newPin);
+          if (res && res.success) {
+            toastSuccess(
+              "PIN redefinido pela API!",
+              "Seu novo PIN foi salvo na Meta e sua linha está pronta para uso."
+            );
+            close({ completed: true, action: "reset", data: res.data });
+            return;
+          }
+
+          handleApiFailure(res, "A Meta recusou redefinir o PIN diretamente pela API.");
+          toastError("Redefinição via API recusada", errorMessage);
+        } catch (err) {
+          errorMessage = err.message || "Falha inesperada ao redefinir PIN na Meta.";
+          showLastResortGuide = true;
+          toastError("Erro ao redefinir PIN", errorMessage);
+        } finally {
+          busy = false;
+          if (!isClosed) render();
+        }
+      });
+
+      dialog.appendChild(resetForm);
+
+      // Link discreto para exibir/ocultar o último recurso (WhatsApp Manager)
+      const lastResortToggle = el("button", {
         type: "button",
-        className: "btn btn-secondary",
-        textContent: isPendingPhone ? "← Voltar e informar novo PIN" : "← Voltar para Cofre & Trocar PIN",
+        className: "pin-toggle-visibility pin-last-resort-toggle",
+        id: "pin-btn-toggle-last-resort",
+        textContent: showLastResortGuide
+          ? "▲ Ocultar instruções de último recurso (WhatsApp Manager)"
+          : "▼ Último recurso: a Meta recusou pela API? Ver passos no WhatsApp Manager",
         onClick: () => {
-          errorMessage = "";
-          showMismatchRecoveryCta = false;
-          currentMode = isPendingPhone ? "register" : "change";
+          showLastResortGuide = !showLastResortGuide;
           render();
         },
       });
+      dialog.appendChild(lastResortToggle);
 
-      dialog.appendChild(el("div", { className: "modal-buttons" }, [btnBack, btnOpenMeta]));
+      if (showLastResortGuide) {
+        dialog.appendChild(renderLastResortSection());
+      }
+
+      setTimeout(() => {
+        if (!isClosed) resetPinInput.focus();
+      }, 40);
     }
 
-    // Carrega status do cofre DPAPI e renderiza
     loadVaultStatus().then(() => {
       if (!isClosed) render();
     });

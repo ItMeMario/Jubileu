@@ -263,6 +263,47 @@
   flex-wrap: wrap;
 }
 
+/* Banner crítico para número DELETED / BANNED / UNVERIFIED / DISCONNECTED */
+.deleted-phone-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+  padding: 14px 18px;
+  background: rgba(239, 68, 68, 0.13);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  border-radius: var(--radius-md);
+}
+
+.deleted-phone-banner.is-warning {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+.deleted-banner-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #fca5a5;
+  margin-bottom: 4px;
+}
+
+.deleted-phone-banner.is-warning .deleted-banner-title {
+  color: #fcd34d;
+}
+
+.deleted-banner-desc {
+  font-size: 12.5px;
+  color: #fecaca;
+  margin: 0;
+  line-height: 1.45;
+}
+
+.deleted-phone-banner.is-warning .deleted-banner-desc {
+  color: #fde68a;
+}
+
 .profile-banner-action-row {
   display: flex;
   align-items: center;

@@ -21,6 +21,40 @@ try {
 
 const db = admin ? admin.firestore() : null;
 
+const DEAD_PHONE_STATUSES = new Set(["DELETED", "BANNED", "MIGRATED"]);
+
+/**
+ * Seleciona a melhor linha telefônica da WABA ignorando números DELETED/BANNED/MIGRATED
+ * e honrando preResolvedPhoneId sempre que estiver ativo/pendente.
+ * @param {Array<object>} phones
+ * @param {string|null} [preResolvedPhoneId=null]
+ * @returns {object|null}
+ */
+function selectBestPhone(phones = [], preResolvedPhoneId = null) {
+  if (!Array.isArray(phones) || phones.length === 0) return null;
+  const isAlive = (p) => !DEAD_PHONE_STATUSES.has(String(p?.status || "").toUpperCase());
+
+  if (preResolvedPhoneId) {
+    const exact = phones.find((p) => String(p?.id) === String(preResolvedPhoneId));
+    if (exact && isAlive(exact)) return exact;
+  }
+
+  const alive = phones.filter(isAlive);
+  const pool = alive.length > 0 ? alive : phones;
+
+  return (
+    pool.find((p) => String(p?.status || "").toUpperCase() === "CONNECTED") ||
+    pool.find(
+      (p) =>
+        String(p?.status || "").toUpperCase() === "PENDING" &&
+        String(p?.code_verification_status || "").toUpperCase() === "VERIFIED"
+    ) ||
+    pool.find((p) => String(p?.code_verification_status || "").toUpperCase() === "VERIFIED") ||
+    pool.find((p) => Boolean(p?.verified_name)) ||
+    pool[0]
+  );
+}
+
 /**
  * Validação de Assinatura Criptográfica HMAC-SHA256 da Meta
  * Garante que o payload recebido realmente partiu dos servidores da Meta.
@@ -513,7 +547,7 @@ async function handleOAuthExchangeRequest(req, res) {
                 {
                   params: {
                     access_token: userAccessToken,
-                    fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status}",
+                    fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type}",
                   },
                   timeout: 10000,
                 }
@@ -524,7 +558,7 @@ async function handleOAuthExchangeRequest(req, res) {
                 console.log(`✅ [Cloud OAuthExchange] WABA ID encontrado via business_management (${bizId}): ${wabaId}`);
                 const phones = ownedList[0].phone_numbers?.data || [];
                 if (phones.length > 0) {
-                  primaryPhone = phones.find((p) => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+                  primaryPhone = selectBestPhone(phones, preResolvedPhoneId);
                 }
                 break;
               }
@@ -547,7 +581,7 @@ async function handleOAuthExchangeRequest(req, res) {
           {
             params: {
               access_token: userAccessToken,
-              fields: "id,name,businesses{id,name,owned_whatsapp_business_accounts{id,name,currency,timezone_id,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status}},client_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}}",
+              fields: "id,name,businesses{id,name,owned_whatsapp_business_accounts{id,name,currency,timezone_id,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type}},client_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name,status,platform_type}}}",
             },
             timeout: 10000,
           }
@@ -564,7 +598,7 @@ async function handleOAuthExchangeRequest(req, res) {
 
             const phones = ownedAccounts[0].phone_numbers?.data || [];
             if (phones.length > 0) {
-              primaryPhone = phones.find(p => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+              primaryPhone = selectBestPhone(phones, preResolvedPhoneId);
               console.log(`📱 [Cloud OAuthExchange] Linha primária identificada: ${primaryPhone.display_phone_number || primaryPhone.id}`);
             }
             break;
@@ -577,7 +611,7 @@ async function handleOAuthExchangeRequest(req, res) {
 
             const phones = clientAccounts[0].phone_numbers?.data || [];
             if (phones.length > 0) {
-              primaryPhone = phones.find(p => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+              primaryPhone = selectBestPhone(phones, preResolvedPhoneId);
             }
             break;
           }
@@ -602,7 +636,7 @@ async function handleOAuthExchangeRequest(req, res) {
                 {
                   params: {
                     access_token: userAccessToken,
-                    fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status}",
+                    fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type}",
                   },
                   timeout: 10000,
                 }
@@ -614,7 +648,7 @@ async function handleOAuthExchangeRequest(req, res) {
                 console.log(`✅ [Cloud OAuthExchange] WABA ID encontrado via iterativo (${b.name || b.id}): ${wabaId}`);
                 const phones = ownedList[0].phone_numbers?.data || [];
                 if (phones.length > 0) {
-                  primaryPhone = phones.find(p => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+                  primaryPhone = selectBestPhone(phones, preResolvedPhoneId);
                 }
                 break;
               }
@@ -637,7 +671,7 @@ async function handleOAuthExchangeRequest(req, res) {
           {
             params: {
               access_token: userAccessToken,
-              fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status}",
+              fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type}",
             },
             timeout: 10000,
           }
@@ -649,7 +683,7 @@ async function handleOAuthExchangeRequest(req, res) {
           console.log(`✅ [Cloud OAuthExchange] WABA ID encontrado via assigned_whatsapp_business_accounts: ${wabaId}`);
           const phones = accounts[0].phone_numbers?.data || [];
           if (phones.length > 0) {
-            primaryPhone = phones.find(p => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+            primaryPhone = selectBestPhone(phones, preResolvedPhoneId);
           }
         }
       } catch (fallbackErr) {
@@ -666,7 +700,7 @@ async function handleOAuthExchangeRequest(req, res) {
           {
             params: {
               access_token: userAccessToken,
-              fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status}",
+              fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type}",
             },
             timeout: 10000,
           }
@@ -678,7 +712,7 @@ async function handleOAuthExchangeRequest(req, res) {
           console.log(`✅ [Cloud OAuthExchange] WABA ID encontrado via direct_whatsapp_business_accounts: ${wabaId}`);
           const phones = directAccounts[0].phone_numbers?.data || [];
           if (phones.length > 0) {
-            primaryPhone = phones.find(p => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+            primaryPhone = selectBestPhone(phones, preResolvedPhoneId);
           }
         }
       } catch (directErr) {
@@ -695,7 +729,7 @@ async function handleOAuthExchangeRequest(req, res) {
           {
             params: {
               access_token: userAccessToken,
-              fields: "id,display_phone_number,verified_name,quality_rating,code_verification_status",
+              fields: "id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type",
             },
             timeout: 10000,
           }
@@ -703,13 +737,8 @@ async function handleOAuthExchangeRequest(req, res) {
 
         const phones = phoneRes.data?.data || [];
         if (phones.length > 0) {
-          if (preResolvedPhoneId) {
-            primaryPhone = phones.find(p => String(p.id) === String(preResolvedPhoneId)) || null;
-          }
-          if (!primaryPhone) {
-            primaryPhone = phones.find(p => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
-          }
-          console.log(`📱 [Cloud OAuthExchange] Linha primária selecionada: ${primaryPhone.display_phone_number || primaryPhone.id} (ID: ${primaryPhone.id})`);
+          primaryPhone = selectBestPhone(phones, preResolvedPhoneId);
+          console.log(`📱 [Cloud OAuthExchange] Linha primária selecionada: ${primaryPhone.display_phone_number || primaryPhone.id} (ID: ${primaryPhone.id}, status: ${primaryPhone.status || "UNKNOWN"})`);
         }
       } catch (phoneErr) {
         console.warn("⚠️ [Cloud OAuthExchange] Aviso ao buscar dados do telefone no servidor:", phoneErr.response?.data?.error?.message || phoneErr.message);
@@ -724,7 +753,7 @@ async function handleOAuthExchangeRequest(req, res) {
           {
             params: {
               access_token: userAccessToken,
-              fields: "id,display_phone_number,verified_name,quality_rating,code_verification_status",
+              fields: "id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type",
             },
             timeout: 10000,
           }
@@ -796,4 +825,5 @@ module.exports = {
   verifyMetaSignature,
   normalizeIncomingMessage,
   processStatusUpdate,
+  selectBestPhone,
 };

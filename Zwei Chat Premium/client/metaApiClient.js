@@ -84,6 +84,16 @@ function parseMetaErrorMessage(errorResponse) {
     return "Este número está em modo Coexistência (vinculado ao app WhatsApp Business no celular) e não utiliza o registro /register da Cloud API.";
   }
 
+  // Número deletado ou objeto inexistente na Meta
+  if (
+    (code === 100 && subcode === 33) ||
+    /has been deleted|was deleted|phone number.*deleted|object with id.*does not exist/i.test(
+      `${message} ${userDetail}`
+    )
+  ) {
+    return "Este Phone Number ID foi removido/deletado na Meta. Use 'Trocar / Gerenciar Números' em Configurações para sincronizar o novo ID recadastrado ou cadastrar o número novamente.";
+  }
+
   switch (code) {
     case 1:
       if (userDetail) {
@@ -99,14 +109,22 @@ function parseMetaErrorMessage(errorResponse) {
     case 133004:
       return "A Meta ainda não liberou o certificado de registro deste número. Verifique se o número está livre de outros apps WhatsApp e tente novamente em alguns minutos.";
     case 133005:
-      return "PIN de verificação em duas etapas incorreto. Este número já possui outro PIN cadastrado na Meta — informe o PIN anterior ou use 'Esqueci meu PIN' para desativar a verificação em duas etapas no WhatsApp Manager e definir um novo PIN.";
+      return "PIN de verificação em duas etapas incorreto. Este número já possui outro PIN cadastrado na Meta — informe o PIN anterior ou use a aba 'Esqueci / Redefinir PIN' para redefinir direto pela API.";
+    case 133006:
+      return "Este número precisa ser verificado novamente por código SMS ou Ligação antes de concluir o registro na Cloud API.";
     case 133008:
     case 133009:
       return "Muitas tentativas de PIN ou tentativas muito rápidas. Aguarde alguns minutos antes de tentar novamente para evitar bloqueio de segurança na Meta.";
     case 133010:
       return "Número de telefone ainda não registrado na Meta Cloud API. Clique em 'Ativar Número na Cloud API' em Configurações para concluir o registro com seu PIN de 6 dígitos.";
+    case 133015:
+      return "Aguarde alguns minutos antes de tentar registrar este número novamente (intervalo de segurança da Meta).";
     case 133016:
       return "Limite temporário de tentativas de registro/desregistro atingido na Meta para este número. Aguarde o período de segurança da Meta antes de tentar novamente.";
+    case 136024:
+      return "Código de verificação (SMS/Ligação) inválido ou expirado. Solicite um novo código e tente novamente.";
+    case 136025:
+      return "O código de verificação informado não confere com o enviado por SMS/Ligação. Verifique os 6 dígitos e tente novamente.";
     case 131047:
       return "Janela de atendimento de 24 horas expirada. Para iniciar uma conversa com este usuário, utilize um Message Template aprovado pela Meta.";
     case 131026:
@@ -128,6 +146,23 @@ function parseMetaErrorMessage(errorResponse) {
     default:
       return `[Meta Error ${code}${subcode ? `:${subcode}` : ""}] ${userDetail || message}`;
   }
+}
+
+/**
+ * Identifica se uma resposta de erro da Meta indica que o phone_number_id foi deletado ou não existe mais
+ * @param {object} apiRes
+ * @returns {boolean}
+ */
+function isDeletedPhoneMetaError(apiRes = {}) {
+  if (!apiRes || apiRes.success) return false;
+  const rawErr = apiRes.raw?.error || {};
+  const code = apiRes.code ?? rawErr.code;
+  const subcode = apiRes.subcode ?? rawErr.error_subcode;
+  if (code === 100 && subcode === 33) return true;
+  const combined = `${apiRes.error || ""} ${rawErr.message || ""} ${rawErr.error_user_msg || ""} ${rawErr.error_data?.details || ""}`;
+  return /has been deleted|was deleted|phone number.*deleted|object with id.*does not exist|foi removido\/deletado/i.test(
+    combined
+  );
 }
 
 /**
@@ -1475,25 +1510,220 @@ class MetaApiClient {
   }
 
   // =========================================================================
-  // REGISTRO DE TELEFONE NA CLOUD API & PIN DE VERIFICAÇÃO EM DUAS ETAPAS
+  // REGISTRO DE TELEFONE NA CLOUD API, GESTÃO MULTI-NÚMERO, OTP & PIN 2FA
   // =========================================================================
+
+  /**
+   * Lista todos os números de telefone cadastrados na WABA atual com seus status reais
+   * @param {string|null} [wabaIdOverride=null]
+   * @returns {Promise<{ success: boolean, phones?: Array<object>, data?: object, error?: string, code?: number|null }>}
+   */
+  async getWabaPhoneNumbers(wabaIdOverride = null) {
+    const config = this.config.getConfig();
+    const wabaId = String(wabaIdOverride || config.wabaId || "").trim();
+    if (!wabaId) {
+      return {
+        success: false,
+        error: "WABA_ID não configurado. Reconecte a conta Meta ou informe o WABA ID em Opções Avançadas.",
+      };
+    }
+
+    const baseFields =
+      "id,display_phone_number,verified_name,quality_rating,code_verification_status,messaging_limit_tier";
+    const extendedFields = `${baseFields},status,platform_type,account_mode,name_status`;
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(
+      wabaId
+    )}/phone_numbers?fields=${encodeURIComponent(extendedFields)}&limit=50`;
+
+    let res = await this._request("GET", url);
+    if (!res.success && res.code === 100) {
+      const fallbackUrl = `${this.config.getApiBaseUrl()}/${encodeURIComponent(
+        wabaId
+      )}/phone_numbers?fields=${encodeURIComponent(`${baseFields},status`)}&limit=50`;
+      res = await this._request("GET", fallbackUrl);
+      if (!res.success && res.code === 100) {
+        const minUrl = `${this.config.getApiBaseUrl()}/${encodeURIComponent(
+          wabaId
+        )}/phone_numbers?fields=${encodeURIComponent(baseFields)}&limit=50`;
+        res = await this._request("GET", minUrl);
+      }
+    }
+
+    if (!res.success) return res;
+    const phones = Array.isArray(res.data?.data) ? res.data.data : [];
+    return { success: true, phones, data: res.data };
+  }
+
+  /**
+   * Adiciona (ou recadastra) um número de telefone comercial na WABA atual via Graph API
+   * @param {{ cc: string, phoneNumber: string, verifiedName: string, wabaId?: string }} params
+   * @returns {Promise<{ success: boolean, phoneNumberId?: string, data?: object, error?: string, code?: number|null }>}
+   */
+  async addPhoneNumberToWaba({ cc, phoneNumber, verifiedName, wabaId = null } = {}) {
+    const config = this.config.getConfig();
+    const targetWabaId = String(wabaId || config.wabaId || "").trim();
+    if (!targetWabaId) {
+      return {
+        success: false,
+        error: "WABA_ID não configurado. Reconecte sua conta Meta antes de adicionar um número.",
+      };
+    }
+
+    const cleanCc = String(cc || "").replace(/\D/g, "");
+    const cleanPhone = String(phoneNumber || "").replace(/\D/g, "");
+    const cleanName = String(verifiedName || "").trim();
+
+    if (!cleanCc || cleanCc.length < 1 || cleanCc.length > 4) {
+      return { success: false, error: "Informe um DDI válido (ex: 55 para Brasil)." };
+    }
+    if (!cleanPhone || cleanPhone.length < 6 || cleanPhone.length > 15) {
+      return { success: false, error: "Informe o número de telefone com DDD (somente dígitos, ex: 11999998888)." };
+    }
+    if (!cleanName || cleanName.length < 3 || cleanName.length > 128) {
+      return {
+        success: false,
+        error: "Informe o Nome de Exibição Comercial (entre 3 e 128 caracteres).",
+      };
+    }
+
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(targetWabaId)}/phone_numbers`;
+    const res = await this._request(
+      "POST",
+      url,
+      {
+        cc: cleanCc,
+        phone_number: cleanPhone,
+        verified_name: cleanName,
+      },
+      {},
+      0,
+      { retryTransient: false }
+    );
+
+    if (!res.success) return res;
+    const newId = res.data?.id ? String(res.data.id) : "";
+    if (!newId) {
+      return {
+        success: false,
+        error: "A Meta não retornou o Phone Number ID do número cadastrado.",
+        data: res.data,
+      };
+    }
+    return { success: true, phoneNumberId: newId, data: res.data };
+  }
+
+  /**
+   * Solicita envio do código de verificação OTP (SMS ou Ligação de Voz) pela Meta Cloud API
+   * @param {{ codeMethod?: "SMS"|"VOICE", language?: string, phoneNumberId?: string|null }} [params={}]
+   * @returns {Promise<{ success: boolean, data?: object, error?: string, code?: number|null, phoneDeleted?: boolean }>}
+   */
+  async requestPhoneVerificationCode({
+    codeMethod = "SMS",
+    language = "pt_BR",
+    phoneNumberId = null,
+  } = {}) {
+    const method = String(codeMethod || "SMS").trim().toUpperCase();
+    if (method !== "SMS" && method !== "VOICE") {
+      return { success: false, error: "Método de verificação inválido. Escolha SMS ou VOICE (Ligação)." };
+    }
+
+    const config = this.config.getConfig();
+    const targetPhoneId = String(phoneNumberId || config.phoneNumberId || "").trim();
+    if (!targetPhoneId) {
+      return { success: false, error: "Phone Number ID não configurado." };
+    }
+
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(targetPhoneId)}/request_code`;
+    const res = await this._request(
+      "POST",
+      url,
+      {
+        code_method: method,
+        language: String(language || "pt_BR").trim(),
+      },
+      {},
+      0,
+      { retryTransient: false }
+    );
+
+    if (!res.success) {
+      return { ...res, phoneDeleted: isDeletedPhoneMetaError(res) };
+    }
+    return res;
+  }
+
+  /**
+   * Confirma o código OTP de 6 dígitos recebido por SMS ou Ligação na Meta Cloud API
+   * @param {{ code: string, phoneNumberId?: string|null }} params
+   * @returns {Promise<{ success: boolean, data?: object, error?: string, code?: number|null, phoneDeleted?: boolean }>}
+   */
+  async verifyPhoneVerificationCode({ code, phoneNumberId = null } = {}) {
+    const cleanCode = typeof code === "string" ? code.replace(/\D/g, "").trim() : "";
+    if (!/^\d{6}$/.test(cleanCode)) {
+      return {
+        success: false,
+        error: "Informe o código de verificação de 6 dígitos recebido por SMS ou Ligação.",
+      };
+    }
+
+    const config = this.config.getConfig();
+    const targetPhoneId = String(phoneNumberId || config.phoneNumberId || "").trim();
+    if (!targetPhoneId) {
+      return { success: false, error: "Phone Number ID não configurado." };
+    }
+
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(targetPhoneId)}/verify_code`;
+    const res = await this._request(
+      "POST",
+      url,
+      { code: cleanCode },
+      {},
+      0,
+      { retryTransient: false }
+    );
+
+    if (!res.success) {
+      return { ...res, phoneDeleted: isDeletedPhoneMetaError(res) };
+    }
+    return res;
+  }
+
+  /**
+   * Desregistra a sessão ativa da linha na Meta Cloud API (POST /{phoneId}/deregister)
+   * Nota: não remove o número da WABA nem apaga o PIN 2FA já configurado.
+   * @param {string|null} [phoneNumberId=null]
+   */
+  async deregisterPhoneNumber(phoneNumberId = null) {
+    const config = this.config.getConfig();
+    const targetPhoneId = String(phoneNumberId || config.phoneNumberId || "").trim();
+    if (!targetPhoneId) {
+      return { success: false, error: "Phone Number ID não configurado." };
+    }
+
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(targetPhoneId)}/deregister`;
+    const res = await this._request("POST", url, {}, {}, 0, { retryTransient: false });
+    if (!res.success) {
+      return { ...res, phoneDeleted: isDeletedPhoneMetaError(res) };
+    }
+    return res;
+  }
 
   /**
    * Registra um número de telefone na Meta Cloud API (transição PENDING -> CONNECTED).
    * Não utiliza retry automático para evitar acionar o bloqueio 133016 da Meta em caso de erro de PIN.
    * @param {string} pin - PIN de verificação em duas etapas com exatamente 6 dígitos numéricos
-   * @returns {Promise<{ success: boolean, data?: object, error?: string, code?: number|null, subcode?: number|null, fbtraceId?: string|null, pinMismatch?: boolean, rateLimitedRegistration?: boolean }>}
+   * @param {string|null} [phoneNumberId=null]
+   * @returns {Promise<{ success: boolean, data?: object, error?: string, code?: number|null, subcode?: number|null, fbtraceId?: string|null, pinMismatch?: boolean, rateLimitedRegistration?: boolean, phoneDeleted?: boolean, needsOtp?: boolean }>}
    */
-  async registerPhoneNumber(pin) {
+  async registerPhoneNumber(pin, phoneNumberId = null) {
     const pinValidation = validateTwoStepPin(pin);
     if (!pinValidation.valid) {
       return { success: false, error: pinValidation.error, code: "INVALID_PIN" };
     }
 
     const config = this.config.getConfig();
-    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(
-      config.phoneNumberId
-    )}/register`;
+    const targetPhoneId = String(phoneNumberId || config.phoneNumberId || "").trim();
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(targetPhoneId)}/register`;
 
     const res = await this._request(
       "POST",
@@ -1511,8 +1741,13 @@ class MetaApiClient {
       return {
         ...res,
         pinMismatch: res.code === 133005,
+        needsOtp: res.code === 133006,
+        phoneDeleted: isDeletedPhoneMetaError(res),
         rateLimitedRegistration:
-          res.code === 133008 || res.code === 133009 || res.code === 133016,
+          res.code === 133008 ||
+          res.code === 133009 ||
+          res.code === 133015 ||
+          res.code === 133016,
       };
     }
 
@@ -1521,18 +1756,20 @@ class MetaApiClient {
 
   /**
    * Define ou altera o PIN de verificação em duas etapas (6 dígitos) de uma linha na Meta Cloud API.
-   * Na Cloud API, este endpoint permite redefinir o PIN de uma linha ativa sem exigir o PIN anterior.
+   * Na Cloud API, este endpoint permite redefinir o PIN sem exigir o PIN anterior.
    * @param {string} newPin - Novo PIN com exatamente 6 dígitos numéricos
-   * @returns {Promise<{ success: boolean, data?: object, error?: string, code?: number|null, subcode?: number|null, fbtraceId?: string|null, pinMismatch?: boolean }>}
+   * @param {string|null} [phoneNumberId=null]
+   * @returns {Promise<{ success: boolean, data?: object, error?: string, code?: number|null, subcode?: number|null, fbtraceId?: string|null, pinMismatch?: boolean, phoneDeleted?: boolean, rateLimitedRegistration?: boolean }>}
    */
-  async setTwoStepVerificationPin(newPin) {
+  async setTwoStepVerificationPin(newPin, phoneNumberId = null) {
     const pinValidation = validateTwoStepPin(newPin);
     if (!pinValidation.valid) {
       return { success: false, error: pinValidation.error, code: "INVALID_PIN" };
     }
 
     const config = this.config.getConfig();
-    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(config.phoneNumberId)}`;
+    const targetPhoneId = String(phoneNumberId || config.phoneNumberId || "").trim();
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(targetPhoneId)}`;
 
     const res = await this._request(
       "POST",
@@ -1547,6 +1784,12 @@ class MetaApiClient {
       return {
         ...res,
         pinMismatch: res.code === 133005,
+        phoneDeleted: isDeletedPhoneMetaError(res),
+        rateLimitedRegistration:
+          res.code === 133008 ||
+          res.code === 133009 ||
+          res.code === 133015 ||
+          res.code === 133016,
       };
     }
 
@@ -1561,6 +1804,7 @@ module.exports = {
   metaApiClient,
   normalizePhoneNumber,
   parseMetaErrorMessage,
+  isDeletedPhoneMetaError,
   validateTwoStepPin,
   validateTemplateDefinition,
   normalizeTemplateText,

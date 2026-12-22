@@ -215,7 +215,9 @@ function processProfileImageFile(file) {
  * Cria e inicializa o controlador do Perfil Comercial do WhatsApp na aba Configurações
  * @param {object} api - window.zweiPremiumApi
  * @param {object} [callbacks={}]
- * @param {Function} [callbacks.onRequestActivatePhone] - Callback para abrir o modal de ativação/PIN quando o número estiver PENDING
+ * @param {Function} [callbacks.onRequestActivatePhone] - Callback para abrir o modal de ativação/PIN quando PENDING/DISCONNECTED
+ * @param {Function} [callbacks.onRequestManagePhones] - Callback para abrir o Gerenciador de Números quando DELETED/BANNED
+ * @param {Function} [callbacks.onRequestVerifyPhone] - Callback para abrir verificação OTP SMS/Ligação quando UNVERIFIED
  */
 export function initBusinessProfile(api, callbacks = {}) {
   const card = $("#card-business-profile");
@@ -280,6 +282,8 @@ export function initBusinessProfile(api, callbacks = {}) {
       verifiedName: "",
       displayPhoneNumber: "",
       phoneStatus: "",
+      phoneState: "",
+      phoneDeleted: false,
       platformType: "",
     },
     verticalOptions: [...DEFAULT_VERTICAL_OPTIONS],
@@ -630,6 +634,22 @@ export function initBusinessProfile(api, callbacks = {}) {
       return;
     }
 
+    const platformType = String(state.accountMeta.platformType || "").toUpperCase();
+    const phoneState = String(state.accountMeta.phoneState || state.accountMeta.phoneStatus || "").toUpperCase();
+    if (state.accountMeta.phoneDeleted || phoneState === "DELETED") {
+      setStatusBanner(
+        "⚠️ Este Phone Number ID foi removido/deletado na Meta. Sincronize com o novo ID recadastrado ou cadastre o número novamente para editar o perfil.",
+        "error",
+        typeof callbacks.onRequestManagePhones === "function"
+          ? {
+              label: "📱 Trocar / Recadastrar Número",
+              onClick: () => callbacks.onRequestManagePhones(),
+            }
+          : null
+      );
+      return;
+    }
+
     state.isLoading = true;
     setFormFeedback("");
     setStatusBanner("Carregando perfil comercial diretamente da Meta...", "info");
@@ -658,16 +678,25 @@ export function initBusinessProfile(api, callbacks = {}) {
         if (photoInput) photoInput.value = "";
 
         applySnapshotToForm(state.savedSnapshot);
-        const platformType = String(state.accountMeta.platformType || "").toUpperCase();
-        const phoneStatus = String(state.accountMeta.phoneStatus || "").toUpperCase();
         if (platformType === "SMB") {
           setStatusBanner(
             "⚠️ Este número está em modo Coexistência (vinculado ao app WhatsApp Business no celular). A Meta pode restringir ou ignorar alterações de perfil feitas via API — se ocorrer erro, edite foto e descrição diretamente no celular.",
             "info"
           );
-        } else if (phoneStatus === "PENDING") {
+        } else if (phoneState === "UNVERIFIED") {
           setStatusBanner(
-            "⚠️ Este número aparece como PENDING (pendente de registro) na Meta Cloud API. Ative o número com seu PIN de 6 dígitos para liberar alterações no perfil.",
+            "⚠️ Este número ainda precisa confirmar o código SMS ou Ligação na Meta antes de ativar o PIN e editar o perfil.",
+            "info",
+            typeof callbacks.onRequestVerifyPhone === "function"
+              ? {
+                  label: "📲 Verificar SMS / Ligação",
+                  onClick: () => callbacks.onRequestVerifyPhone(),
+                }
+              : null
+          );
+        } else if (phoneState === "PENDING" || phoneState === "DISCONNECTED") {
+          setStatusBanner(
+            `⚠️ Este número aparece como ${phoneState} na Meta Cloud API. Ative o número com seu PIN de 6 dígitos para liberar alterações no perfil.`,
             "info",
             typeof callbacks.onRequestActivatePhone === "function"
               ? {
@@ -697,6 +726,8 @@ export function initBusinessProfile(api, callbacks = {}) {
     verifiedName = "",
     displayPhoneNumber = "",
     phoneStatus = "",
+    phoneState = "",
+    phoneDeleted = false,
     platformType = "",
   }) {
     const wasConnected = state.isConnected;
@@ -709,6 +740,8 @@ export function initBusinessProfile(api, callbacks = {}) {
       verifiedName: verifiedName || "",
       displayPhoneNumber: displayPhoneNumber || "",
       phoneStatus: phoneStatus || "",
+      phoneState: phoneState || phoneStatus || "",
+      phoneDeleted: Boolean(phoneDeleted),
       platformType: platformType || "",
     };
 

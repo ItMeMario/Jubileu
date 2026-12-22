@@ -1,13 +1,46 @@
 // services/metaAccountService.js
-// Serviço de Diagnóstico, Monitoramento de Saúde, Registro de Linha e Gestão de PIN 2FA da Conta WABA
+// Serviço de Diagnóstico, Monitoramento de Saúde, Gestão Multi-Número, OTP, Registro e PIN 2FA da Conta WABA
 
 const fs = require("fs");
 const path = require("path");
-const { metaApiClient, validateTwoStepPin } = require("../client/metaApiClient");
+const {
+  metaApiClient,
+  validateTwoStepPin,
+  normalizePhoneNumber,
+  isDeletedPhoneMetaError,
+} = require("../client/metaApiClient");
 const metaConfig = require("../config/metaConfig");
 const { cryptoStorageService } = require("./cryptoStorageService");
 const { storagePaths } = require("./storagePaths");
 const { rateLimiterService } = require("./rateLimiterService");
+
+const DELETED_PHONE_STATUSES = new Set(["DELETED", "MIGRATED"]);
+const BANNED_PHONE_STATUSES = new Set(["BANNED", "RESTRICTED"]);
+const DISCONNECTED_PHONE_STATUSES = new Set(["DISCONNECTED", "OFFLINE"]);
+const UNVERIFIED_CODE_STATUSES = new Set(["NOT_VERIFIED", "EXPIRED", "UNVERIFIED"]);
+
+/**
+ * Classifica o estado operacional real de uma linha na Meta Cloud API
+ * @param {string} rawStatus
+ * @param {string} rawCodeVerification
+ * @returns {"CONNECTED"|"PENDING"|"UNVERIFIED"|"DISCONNECTED"|"DELETED"|"BANNED"}
+ */
+function classifyPhoneState(rawStatus, rawCodeVerification = "") {
+  const status = String(rawStatus || "").trim().toUpperCase();
+  const codeStatus = String(rawCodeVerification || "").trim().toUpperCase();
+
+  if (DELETED_PHONE_STATUSES.has(status)) return "DELETED";
+  if (BANNED_PHONE_STATUSES.has(status)) return "BANNED";
+  if (status === "CONNECTED") return "CONNECTED";
+  if (status === "UNVERIFIED") return "UNVERIFIED";
+  if (DISCONNECTED_PHONE_STATUSES.has(status)) return "DISCONNECTED";
+  if (status === "PENDING") {
+    if (UNVERIFIED_CODE_STATUSES.has(codeStatus)) return "UNVERIFIED";
+    return "PENDING";
+  }
+  if (UNVERIFIED_CODE_STATUSES.has(codeStatus)) return "UNVERIFIED";
+  return "CONNECTED";
+}
 
 function writeFileAtomic(targetPath, content) {
   const dir = path.dirname(targetPath);
@@ -38,6 +71,8 @@ class MetaAccountService {
 
     this.accountInfo = {
       isConnected: false,
+      isOperational: false,
+      phoneDeleted: false,
       hasSavedCredentials: false,
       transientError: false,
       authExpired: false,
@@ -46,10 +81,14 @@ class MetaAccountService {
       qualityRating: "UNKNOWN", // 'GREEN' | 'YELLOW' | 'RED' | 'UNKNOWN'
       codeVerificationStatus: "UNKNOWN",
       messagingLimitTier: "UNKNOWN", // 'TIER_50' | 'TIER_1K' | 'TIER_10K' | 'TIER_100K' | 'TIER_UNLIMITED'
-      phoneStatus: "UNKNOWN", // 'CONNECTED' | 'PENDING' | 'OFFLINE' | 'FLAGGED' | 'RESTRICTED'
+      phoneStatus: "UNKNOWN", // 'CONNECTED' | 'PENDING' | 'UNVERIFIED' | 'DISCONNECTED' | 'OFFLINE' | 'DELETED' | 'BANNED' | 'RESTRICTED'
+      phoneState: "UNKNOWN", // 'CONNECTED' | 'PENDING' | 'UNVERIFIED' | 'DISCONNECTED' | 'DELETED' | 'BANNED' | 'UNKNOWN'
       platformType: "UNKNOWN", // 'CLOUD_API' | 'SMB' | 'ON_PREMISE'
       accountMode: "UNKNOWN", // 'LIVE' | 'SANDBOX'
       hasSavedPin: false,
+      wabaPhoneCount: 0,
+      replacementCandidate: null,
+      availablePhones: [],
       lastCheckedAt: null,
       errorMessage: null,
     };
@@ -68,7 +107,7 @@ class MetaAccountService {
   }
 
   /**
-   * Retorna a URL oficial segura do WhatsApp Manager para desativar/recuperar 2FA em caso de PIN esquecido
+   * Retorna a URL oficial segura do WhatsApp Manager para último recurso de recuperação 2FA
    * @returns {string}
    */
   getWhatsAppManagerRecoveryUrl() {
@@ -78,6 +117,304 @@ class MetaAccountService {
       return `https://business.facebook.com/wa/manage/phone-numbers/?waba_id=${encodeURIComponent(wabaId)}`;
     }
     return "https://business.facebook.com/wa/manage/phone-numbers/";
+  }
+
+  /**
+   * Normaliza um objeto de telefone retornado por /{wabaId}/phone_numbers
+   * @private
+   */
+  _normalizeWabaPhone(rawPhone, activePhoneId) {
+    const id = String(rawPhone?.id || "").trim();
+    const rawStatus = String(rawPhone?.status || "UNKNOWN").toUpperCase();
+    const codeVerif = String(rawPhone?.code_verification_status || "UNKNOWN").toUpperCase();
+    const phoneState = classifyPhoneState(rawStatus, codeVerif);
+    const platformType = String(rawPhone?.platform_type || "CLOUD_API").toUpperCase();
+    return {
+      id,
+      displayPhoneNumber: rawPhone?.display_phone_number || id,
+      normalizedDigits: normalizePhoneNumber(rawPhone?.display_phone_number || ""),
+      verifiedName: rawPhone?.verified_name || "Sem nome verificado",
+      qualityRating: String(rawPhone?.quality_rating || "UNKNOWN").toUpperCase(),
+      codeVerificationStatus: codeVerif,
+      messagingLimitTier: rawPhone?.messaging_limit_tier || "TIER_1K",
+      phoneStatus: rawStatus,
+      phoneState,
+      platformType,
+      accountMode: String(rawPhone?.account_mode || "LIVE").toUpperCase(),
+      nameStatus: rawPhone?.name_status || "",
+      isActive: Boolean(id && activePhoneId && id === activePhoneId),
+      isDeleted: phoneState === "DELETED" || phoneState === "BANNED",
+      isOperational: phoneState === "CONNECTED",
+      needsOtp: phoneState === "UNVERIFIED",
+      needsPinRegistration:
+        (phoneState === "PENDING" || phoneState === "DISCONNECTED") && platformType !== "SMB",
+    };
+  }
+
+  /**
+   * Busca candidato de substituição quando o phoneNumberId atual foi deletado/desativado
+   * @private
+   */
+  _findReplacementCandidate(normalizedPhones, currentDisplayPhone = "") {
+    const activeCandidates = normalizedPhones.filter((p) => !p.isActive && !p.isDeleted);
+    if (activeCandidates.length === 0) return null;
+
+    const activeEntry = normalizedPhones.find((p) => p.isActive);
+    const targetDigits =
+      normalizePhoneNumber(currentDisplayPhone) || activeEntry?.normalizedDigits || "";
+    if (targetDigits) {
+      const sameNumber = activeCandidates.find((p) => p.normalizedDigits === targetDigits);
+      if (sameNumber) return sameNumber;
+    }
+
+    // Prioriza linha CONNECTED, depois PENDING/UNVERIFIED
+    return (
+      activeCandidates.find((p) => p.phoneState === "CONNECTED") ||
+      activeCandidates.find((p) => p.phoneState === "PENDING") ||
+      activeCandidates[0]
+    );
+  }
+
+  /**
+   * Lista todos os números cadastrados na WABA atual com ordenação inteligente
+   * @returns {Promise<{ success: boolean, phones?: Array<object>, activePhoneId?: string, replacementCandidate?: object|null, error?: string }>}
+   */
+  async listWabaPhoneNumbers() {
+    const validation = this.configManager.validateCredentials();
+    const cfg = this.configManager.getConfig();
+    if (!cfg.accessToken || !cfg.wabaId) {
+      return {
+        success: false,
+        error: validation.isValid
+          ? "WABA ID não configurado para listar os números da conta."
+          : `Conta WhatsApp não conectada (${validation.missing.join(", ")}).`,
+      };
+    }
+
+    if (typeof this.apiClient.getWabaPhoneNumbers !== "function") {
+      return { success: false, error: "Listagem de números da WABA indisponível neste cliente." };
+    }
+
+    const res = await this.apiClient.getWabaPhoneNumbers(cfg.wabaId);
+    if (!res.success) {
+      return { success: false, error: res.error || "Falha ao listar números da conta Meta." };
+    }
+
+    const activeId = String(cfg.phoneNumberId || "").trim();
+    const orderRank = {
+      CONNECTED: 1,
+      PENDING: 2,
+      UNVERIFIED: 3,
+      DISCONNECTED: 4,
+      BANNED: 5,
+      DELETED: 6,
+    };
+
+    const phones = (res.phones || [])
+      .map((p) => this._normalizeWabaPhone(p, activeId))
+      .sort((a, b) => {
+        if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+        return (orderRank[a.phoneState] || 9) - (orderRank[b.phoneState] || 9);
+      });
+
+    const replacementCandidate = this._findReplacementCandidate(
+      phones,
+      this.accountInfo.displayPhoneNumber || ""
+    );
+
+    this.accountInfo.wabaPhoneCount = phones.filter((p) => !p.isDeleted).length;
+    this.accountInfo.availablePhones = phones;
+    if (this.accountInfo.phoneDeleted) {
+      this.accountInfo.replacementCandidate = replacementCandidate;
+    }
+
+    return {
+      success: true,
+      phones,
+      activePhoneId: activeId,
+      replacementCandidate,
+    };
+  }
+
+  /**
+   * Alterna o Phone Number ID ativo nesta máquina para outro número da mesma WABA (sem refazer OAuth)
+   * @param {string} newPhoneNumberId
+   * @returns {Promise<{ success: boolean, data?: object, error?: string }>}
+   */
+  async switchActivePhoneNumber(newPhoneNumberId) {
+    const cleanId = String(newPhoneNumberId || "").trim();
+    if (!/^\d+$/.test(cleanId)) {
+      return { success: false, error: "Phone Number ID inválido para troca de linha." };
+    }
+
+    const cfg = this.configManager.getConfig();
+    if (!cfg.accessToken) {
+      return { success: false, error: "Token de acesso ausente. Reconecte sua conta Meta." };
+    }
+
+    // Persiste o novo phoneNumberId preservando token, WABA e demais configurações
+    if (typeof this.configManager.saveToEnvFile === "function") {
+      this.configManager.saveToEnvFile({ phoneNumberId: cleanId });
+    } else if (typeof this.configManager.updateConfig === "function") {
+      this.configManager.updateConfig({ phoneNumberId: cleanId });
+    }
+
+    this.accountInfo.phoneDeleted = false;
+    this.accountInfo.replacementCandidate = null;
+
+    const refreshed = await this.checkConnectionStatus({ retryOnNetworkError: false });
+    return {
+      success: Boolean(refreshed.success),
+      data: refreshed.data || this.getAccountInfo(),
+      error: refreshed.success ? undefined : refreshed.error,
+    };
+  }
+
+  /**
+   * Adiciona ou recadastra um número comercial na WABA atual via Graph API (sem abrir o WhatsApp Manager)
+   * @param {{ cc: string, phoneNumber: string, verifiedName: string, autoSwitch?: boolean }} params
+   */
+  async addPhoneNumberToWaba({ cc, phoneNumber, verifiedName, autoSwitch = true } = {}) {
+    const cfg = this.configManager.getConfig();
+    if (!cfg.accessToken || !cfg.wabaId) {
+      return {
+        success: false,
+        error: "Conta Meta não conectada ou WABA ID ausente. Conecte sua conta primeiro.",
+      };
+    }
+
+    const res = await this.apiClient.addPhoneNumberToWaba({
+      cc,
+      phoneNumber,
+      verifiedName,
+      wabaId: cfg.wabaId,
+    });
+
+    if (!res.success || !res.phoneNumberId) {
+      return {
+        success: false,
+        error: res.error || "Não foi possível cadastrar o número na conta WhatsApp Business.",
+        code: res.code || null,
+        subcode: res.subcode || null,
+      };
+    }
+
+    if (autoSwitch) {
+      const switched = await this.switchActivePhoneNumber(res.phoneNumberId);
+      return {
+        success: true,
+        phoneNumberId: res.phoneNumberId,
+        data: switched.data || this.getAccountInfo(),
+      };
+    }
+
+    return { success: true, phoneNumberId: res.phoneNumberId };
+  }
+
+  /**
+   * Solicita envio do código de verificação (SMS ou Ligação) para o número ativo ou especificado
+   * @param {{ codeMethod?: "SMS"|"VOICE", language?: string, phoneNumberId?: string|null }} [params={}]
+   */
+  async requestPhoneVerificationCode({
+    codeMethod = "SMS",
+    language = "pt_BR",
+    phoneNumberId = null,
+  } = {}) {
+    const validation = this.configManager.validateCredentials();
+    if (!validation.isValid) {
+      return {
+        success: false,
+        error: `Conta WhatsApp não conectada (${validation.missing.join(", ")}).`,
+      };
+    }
+
+    const res = await this.apiClient.requestPhoneVerificationCode({
+      codeMethod,
+      language,
+      phoneNumberId,
+    });
+
+    if (!res.success) {
+      let reconciliation = null;
+      if (res.phoneDeleted) {
+        reconciliation = await this.listWabaPhoneNumbers();
+      }
+      return {
+        success: false,
+        error: res.error || "Não foi possível enviar o código de verificação.",
+        code: res.code || null,
+        phoneDeleted: Boolean(res.phoneDeleted),
+        replacementCandidate: reconciliation?.replacementCandidate || null,
+      };
+    }
+
+    return { success: true, data: res.data };
+  }
+
+  /**
+   * Confirma o código OTP de 6 dígitos recebido via SMS ou Ligação e atualiza status da linha
+   * @param {{ code: string, phoneNumberId?: string|null }} params
+   */
+  async verifyPhoneVerificationCode({ code, phoneNumberId = null } = {}) {
+    const validation = this.configManager.validateCredentials();
+    if (!validation.isValid) {
+      return {
+        success: false,
+        error: `Conta WhatsApp não conectada (${validation.missing.join(", ")}).`,
+      };
+    }
+
+    const res = await this.apiClient.verifyPhoneVerificationCode({ code, phoneNumberId });
+    if (!res.success) {
+      return {
+        success: false,
+        error: res.error || "Não foi possível validar o código de verificação informado.",
+        code: res.code || null,
+        phoneDeleted: Boolean(res.phoneDeleted),
+      };
+    }
+
+    const refreshed = await this.checkConnectionStatus({ retryOnNetworkError: false });
+    return {
+      success: true,
+      data: refreshed.data || this.getAccountInfo(),
+    };
+  }
+
+  /**
+   * Desregistra a sessão ativa da linha na Meta Cloud API (mantendo o número na WABA)
+   */
+  async deregisterPhoneNumber() {
+    const validation = this.configManager.validateCredentials();
+    if (!validation.isValid) {
+      return {
+        success: false,
+        error: `Conta WhatsApp não conectada (${validation.missing.join(", ")}).`,
+      };
+    }
+
+    if (String(this.accountInfo.platformType || "").toUpperCase() === "SMB") {
+      return {
+        success: false,
+        code: "SMB_NOT_ALLOWED",
+        error: "Não utilize /deregister em contas em Coexistência (SMB).",
+      };
+    }
+
+    const res = await this.apiClient.deregisterPhoneNumber();
+    if (!res.success) {
+      return {
+        success: false,
+        error: res.error || "Falha ao desregistrar linha na Meta Cloud API.",
+        code: res.code || null,
+      };
+    }
+
+    const refreshed = await this.checkConnectionStatus({ retryOnNetworkError: false });
+    return {
+      success: true,
+      data: refreshed.data || this.getAccountInfo(),
+    };
   }
 
   /**
@@ -263,9 +600,8 @@ class MetaAccountService {
   }
 
   /**
-   * Executa teste de conectividade e diagnóstico com a Meta Graph API
+   * Executa teste de conectividade, classificação real de status e auto-reconciliação de número deletado na WABA
    * @param {{ retryOnNetworkError?: boolean }} [options={}]
-   * @returns {Promise<{ success: boolean, hasSavedCredentials?: boolean, transientError?: boolean, authExpired?: boolean, data?: object, error?: string }>}
    */
   async checkConnectionStatus(options = {}) {
     const retryOnNetworkError = options.retryOnNetworkError !== false;
@@ -275,10 +611,16 @@ class MetaAccountService {
       this.accountInfo = {
         ...this.accountInfo,
         isConnected: false,
+        isOperational: false,
+        phoneDeleted: false,
         hasSavedCredentials: false,
         transientError: false,
         authExpired: false,
         hasSavedPin: false,
+        phoneStatus: "UNKNOWN",
+        phoneState: "UNKNOWN",
+        replacementCandidate: null,
+        availablePhones: [],
         errorMessage: `Credenciais incompletas: ${validation.missing.join(", ")}`,
         lastCheckedAt: new Date(),
       };
@@ -307,23 +649,47 @@ class MetaAccountService {
         const data = response.data;
         const tier = data.messaging_limit_tier || "TIER_1K";
         const pinStatus = this.getSavedPinStatus();
+        const rawStatus = String(data.status || "UNKNOWN").toUpperCase();
+        const codeVerif = String(data.code_verification_status || "UNKNOWN").toUpperCase();
+        const phoneState = classifyPhoneState(rawStatus, codeVerif);
+        const isDeleted = phoneState === "DELETED";
+
         this.accountInfo = {
+          ...this.accountInfo,
           isConnected: true,
+          isOperational: phoneState === "CONNECTED",
+          phoneDeleted: isDeleted,
           hasSavedCredentials: true,
           transientError: false,
           authExpired: false,
           displayPhoneNumber: data.display_phone_number || null,
           verifiedName: data.verified_name || "Nome não cadastrado",
           qualityRating: data.quality_rating || "UNKNOWN",
-          codeVerificationStatus: data.code_verification_status || "VERIFIED",
+          codeVerificationStatus: codeVerif,
           messagingLimitTier: tier,
-          phoneStatus: data.status || "UNKNOWN",
+          phoneStatus: rawStatus,
+          phoneState,
           platformType: data.platform_type || "UNKNOWN",
           accountMode: data.account_mode || "UNKNOWN",
           hasSavedPin: pinStatus.hasSavedPin,
+          replacementCandidate: null,
           lastCheckedAt: new Date(),
-          errorMessage: null,
+          errorMessage: isDeleted
+            ? "Este Phone Number ID aparece como DELETED na Meta. Sincronize com o novo ID da WABA ou cadastre o número novamente."
+            : null,
         };
+
+        // Se o número atual foi deletado ou desconectado, busca automaticamente novos IDs na WABA
+        if (isDeleted || phoneState === "DISCONNECTED") {
+          try {
+            const wabaList = await this.listWabaPhoneNumbers();
+            if (wabaList.success) {
+              this.accountInfo.replacementCandidate = wabaList.replacementCandidate || null;
+              this.accountInfo.availablePhones = wabaList.phones || [];
+              this.accountInfo.wabaPhoneCount = (wabaList.phones || []).filter((p) => !p.isDeleted).length;
+            }
+          } catch (_reconcileErr) {}
+        }
 
         // Sincroniza o tier detectado com o serviço de rate limiting adaptativo
         try {
@@ -342,9 +708,51 @@ class MetaAccountService {
       }
 
       const { authExpired, transientError } = this._classifyError(response);
+
+      // Caso crítico: o Phone Number ID salvo foi DELETADO na Meta (erro #100 subcode 33 / object does not exist),
+      // mas o Token + WABA continuam válidos! Mantém usuário autenticado para trocar/recadastrar sem refazer OAuth.
+      if (!authExpired && !transientError && isDeletedPhoneMetaError(response)) {
+        const wabaList = await this.listWabaPhoneNumbers();
+        if (wabaList.success) {
+          const deadEntry = (wabaList.phones || []).find((p) => p.isActive);
+          this.accountInfo = {
+            ...this.accountInfo,
+            isConnected: true,
+            isOperational: false,
+            phoneDeleted: true,
+            hasSavedCredentials: true,
+            transientError: false,
+            authExpired: false,
+            displayPhoneNumber:
+              deadEntry?.displayPhoneNumber || this.accountInfo.displayPhoneNumber || null,
+            verifiedName:
+              deadEntry?.verifiedName || this.accountInfo.verifiedName || "Linha deletada na Meta",
+            phoneStatus: "DELETED",
+            phoneState: "DELETED",
+            platformType: "CLOUD_API",
+            replacementCandidate: wabaList.replacementCandidate || null,
+            availablePhones: wabaList.phones || [],
+            wabaPhoneCount: (wabaList.phones || []).filter((p) => !p.isDeleted).length,
+            lastCheckedAt: new Date(),
+            errorMessage:
+              "O Phone Number ID salvo nesta máquina foi deletado na Meta, mas sua conta WABA continua autenticada. Sincronize com o novo ID ou cadastre o número novamente.",
+          };
+
+          return {
+            success: true,
+            hasSavedCredentials: true,
+            transientError: false,
+            authExpired: false,
+            data: this.accountInfo,
+          };
+        }
+      }
+
       this.accountInfo = {
         ...this.accountInfo,
         isConnected: false,
+        isOperational: false,
+        phoneDeleted: false,
         hasSavedCredentials: true,
         transientError,
         authExpired,
@@ -364,6 +772,7 @@ class MetaAccountService {
       this.accountInfo = {
         ...this.accountInfo,
         isConnected: false,
+        isOperational: false,
         hasSavedCredentials: true,
         transientError: true,
         authExpired: false,
@@ -385,7 +794,6 @@ class MetaAccountService {
    * Conclui o registro da linha na Meta Cloud API (PENDING -> CONNECTED) definindo/confirmando o PIN de 6 dígitos.
    * Bloqueia automaticamente chamadas em contas SMB (Coexistência com o app WhatsApp Business).
    * @param {string} pin - PIN de 6 dígitos numéricos
-   * @returns {Promise<{ success: boolean, data?: object, hasSavedPin?: boolean, error?: string, code?: any, pinMismatch?: boolean, rateLimitedRegistration?: boolean, recoveryUrl?: string }>}
    */
   async registerPhoneNumber(pin) {
     const validation = this.configManager.validateCredentials();
@@ -401,8 +809,13 @@ class MetaAccountService {
       return { success: false, error: pinCheck.error, code: "INVALID_PIN" };
     }
 
-    // Garante leitura prévia de platformType para nunca chamar /register em Coexistência (SMB)
-    if (!this.accountInfo.platformType || this.accountInfo.platformType === "UNKNOWN") {
+    // Garante leitura prévia de platformType e status real
+    if (
+      !this.accountInfo.platformType ||
+      this.accountInfo.platformType === "UNKNOWN" ||
+      !this.accountInfo.phoneState ||
+      this.accountInfo.phoneState === "UNKNOWN"
+    ) {
       await this.checkConnectionStatus({ retryOnNetworkError: false });
     }
 
@@ -415,8 +828,58 @@ class MetaAccountService {
       };
     }
 
+    if (this.accountInfo.phoneDeleted || this.accountInfo.phoneState === "DELETED") {
+      const wabaList = await this.listWabaPhoneNumbers();
+      return {
+        success: false,
+        code: "PHONE_DELETED",
+        phoneDeleted: true,
+        needsReconcileOrReadd: true,
+        replacementCandidate: wabaList.replacementCandidate || this.accountInfo.replacementCandidate || null,
+        availablePhones: wabaList.phones || this.accountInfo.availablePhones || [],
+        error:
+          "Este Phone Number ID foi deletado na Meta e não aceita novo registro. Use 'Trocar / Gerenciar Números' para sincronizar com o novo ID recadastrado ou cadastrar o número novamente.",
+      };
+    }
+
+    if (this.accountInfo.phoneState === "UNVERIFIED") {
+      return {
+        success: false,
+        code: "NEEDS_OTP_VERIFICATION",
+        needsOtpVerification: true,
+        error:
+          "Este número ainda precisa ser verificado por código SMS ou Ligação antes de ativar o PIN na Cloud API.",
+      };
+    }
+
     const res = await this.apiClient.registerPhoneNumber(pinCheck.pin);
     if (!res.success) {
+      if (res.phoneDeleted) {
+        const wabaList = await this.listWabaPhoneNumbers();
+        this.accountInfo.phoneDeleted = true;
+        this.accountInfo.phoneState = "DELETED";
+        this.accountInfo.phoneStatus = "DELETED";
+        this.accountInfo.isOperational = false;
+        return {
+          success: false,
+          code: "PHONE_DELETED",
+          phoneDeleted: true,
+          needsReconcileOrReadd: true,
+          replacementCandidate: wabaList.replacementCandidate || null,
+          availablePhones: wabaList.phones || [],
+          error: res.error,
+        };
+      }
+
+      if (res.needsOtp || res.code === 133006) {
+        return {
+          success: false,
+          code: "NEEDS_OTP_VERIFICATION",
+          needsOtpVerification: true,
+          error: res.error,
+        };
+      }
+
       return {
         success: false,
         error: res.error || "Não foi possível concluir o registro do número na Meta Cloud API.",
@@ -429,7 +892,7 @@ class MetaAccountService {
       };
     }
 
-    // Salva o PIN no cofre local criptografado (DPAPI/AES) para consulta futura se o cliente esquecer
+    // Salva o PIN no cofre local criptografado (DPAPI/AES) para consulta futura
     const vaultRes = this._savePinToVault(null, pinCheck.pin, "register");
 
     // Reconsulta status para confirmar transição PENDING -> CONNECTED
@@ -444,12 +907,14 @@ class MetaAccountService {
   }
 
   /**
-   * Altera ou redefine o PIN de verificação em duas etapas (6 dígitos) de uma linha ativa na Meta Cloud API.
-   * Na Cloud API, a alteração via POST /{phoneNumberId} substitui o PIN diretamente sem exigir o PIN anterior.
-   * @param {string} newPin - Novo PIN de 6 dígitos numéricos
-   * @returns {Promise<{ success: boolean, hasSavedPin?: boolean, updatedAt?: string|null, error?: string, code?: any, pinMismatch?: boolean, recoveryUrl?: string }>}
+   * Fluxo API-First para redefinir PIN esquecido e ativar a linha direto no Zwei Chat Premium:
+   *   1. Verifica se o número não foi deletado e se o OTP já está confirmado
+   *   2. Tenta sobrescrever o PIN direto via POST /{phoneNumberId} ({ pin: newPin })
+   *   3. Se a linha estiver PENDING/DISCONNECTED, conclui imediatamente com POST /{phoneNumberId}/register
+   *   4. Só sinaliza fallback para WhatsApp Manager se a própria Meta recusar a redefinição via API
+   * @param {string} newPin
    */
-  async changeTwoStepPin(newPin) {
+  async resetAndRegisterPin(newPin) {
     const validation = this.configManager.validateCredentials();
     if (!validation.isValid) {
       return {
@@ -463,53 +928,167 @@ class MetaAccountService {
       return { success: false, error: pinCheck.error, code: "INVALID_PIN" };
     }
 
-    if (
-      !this.accountInfo.platformType ||
-      this.accountInfo.platformType === "UNKNOWN" ||
-      !this.accountInfo.phoneStatus ||
-      this.accountInfo.phoneStatus === "UNKNOWN"
-    ) {
-      await this.checkConnectionStatus({ retryOnNetworkError: false });
-    }
+    // Atualiza estado real da linha na Meta antes de decidir os passos
+    await this.checkConnectionStatus({ retryOnNetworkError: false });
 
     if (String(this.accountInfo.platformType || "").toUpperCase() === "SMB") {
       return {
         success: false,
         code: "SMB_NOT_ALLOWED",
         error:
-          "Este número está em modo Coexistência (app WhatsApp Business no celular). Altere o PIN de verificação em duas etapas diretamente nas configurações do aplicativo no celular.",
+          "Este número está em modo Coexistência (app WhatsApp Business no celular). O PIN 2FA é gerenciado diretamente no aplicativo do celular.",
       };
     }
 
-    if (String(this.accountInfo.phoneStatus || "").toUpperCase() === "PENDING") {
+    if (this.accountInfo.phoneDeleted || this.accountInfo.phoneState === "DELETED") {
+      const wabaList = await this.listWabaPhoneNumbers();
       return {
         success: false,
-        code: "PHONE_PENDING",
+        code: "PHONE_DELETED",
+        phoneDeleted: true,
+        needsReconcileOrReadd: true,
+        replacementCandidate: wabaList.replacementCandidate || this.accountInfo.replacementCandidate || null,
+        availablePhones: wabaList.phones || this.accountInfo.availablePhones || [],
         error:
-          "Este número ainda está com status PENDING (não registrado). Use primeiro a opção 'Ativar Número na Cloud API'. Se você esqueceu o PIN anterior desse número, clique em 'Esqueci meu PIN' para desativar a verificação em duas etapas no WhatsApp Manager antes de registrar o novo PIN.",
-        recoveryUrl: this.getWhatsAppManagerRecoveryUrl(),
+          "Este Phone Number ID foi deletado na Meta. Sincronize com o novo ID da WABA ou cadastre o número novamente pelo Gerenciador de Números.",
       };
     }
 
-    const res = await this.apiClient.setTwoStepVerificationPin(pinCheck.pin);
-    if (!res.success) {
+    if (this.accountInfo.phoneState === "UNVERIFIED") {
       return {
         success: false,
-        error: res.error || "Não foi possível alterar o PIN de verificação em duas etapas na Meta.",
-        code: res.code || null,
-        subcode: res.subcode || null,
-        fbtraceId: res.fbtraceId || null,
-        pinMismatch: Boolean(res.pinMismatch || res.code === 133005),
-        recoveryUrl: this.getWhatsAppManagerRecoveryUrl(),
+        code: "NEEDS_OTP_VERIFICATION",
+        needsOtpVerification: true,
+        error:
+          "Este número ainda precisa ser verificado por código SMS ou Ligação antes de redefinir o PIN e ativar a linha.",
       };
     }
 
-    const vaultRes = this._savePinToVault(null, pinCheck.pin, "change");
+    const wasOperational = this.accountInfo.phoneState === "CONNECTED";
+
+    // Passo 1 (API-First): tenta definir/sobrescrever o PIN direto via POST /{phoneNumberId}
+    const setPinRes = await this.apiClient.setTwoStepVerificationPin(pinCheck.pin);
+
+    if (!setPinRes.success) {
+      if (setPinRes.phoneDeleted) {
+        const wabaList = await this.listWabaPhoneNumbers();
+        this.accountInfo.phoneDeleted = true;
+        this.accountInfo.phoneState = "DELETED";
+        this.accountInfo.phoneStatus = "DELETED";
+        this.accountInfo.isOperational = false;
+        return {
+          success: false,
+          code: "PHONE_DELETED",
+          phoneDeleted: true,
+          needsReconcileOrReadd: true,
+          replacementCandidate: wabaList.replacementCandidate || null,
+          availablePhones: wabaList.phones || [],
+          error: setPinRes.error,
+        };
+      }
+
+      if (setPinRes.rateLimitedRegistration) {
+        return {
+          success: false,
+          code: setPinRes.code || null,
+          rateLimitedRegistration: true,
+          requiresWhatsAppManagerFallback: true,
+          recoveryUrl: this.getWhatsAppManagerRecoveryUrl(),
+          error: setPinRes.error,
+        };
+      }
+
+      // Se a linha já estava CONNECTED e o POST /{phoneId} falhou, precisa do plano B
+      if (wasOperational) {
+        return {
+          success: false,
+          code: setPinRes.code || null,
+          subcode: setPinRes.subcode || null,
+          fbtraceId: setPinRes.fbtraceId || null,
+          pinMismatch: Boolean(setPinRes.pinMismatch || setPinRes.code === 133005),
+          requiresWhatsAppManagerFallback: true,
+          recoveryUrl: this.getWhatsAppManagerRecoveryUrl(),
+          error:
+            setPinRes.error ||
+            "A Meta não permitiu alterar o PIN diretamente pela API para este número.",
+        };
+      }
+      // Se estava PENDING/DISCONNECTED, ainda tentamos o Passo 2 (/register) uma única vez
+      // porque contas sem PIN prévio podem recusar POST /{phoneId} antes do primeiro /register
+    }
+
+    // Se a linha já estava CONNECTED e o POST /{phoneId} funcionou, concluído!
+    if (wasOperational && setPinRes.success) {
+      const vaultRes = this._savePinToVault(null, pinCheck.pin, "change");
+      return {
+        success: true,
+        data: this.getAccountInfo(),
+        hasSavedPin: vaultRes.saved,
+        updatedAt: vaultRes.updatedAt,
+        resetViaApi: true,
+      };
+    }
+
+    // Passo 2: Conclui o registro da linha PENDING/DISCONNECTED com o novo PIN
+    const regRes = await this.apiClient.registerPhoneNumber(pinCheck.pin);
+    if (!regRes.success) {
+      if (regRes.phoneDeleted) {
+        const wabaList = await this.listWabaPhoneNumbers();
+        return {
+          success: false,
+          code: "PHONE_DELETED",
+          phoneDeleted: true,
+          needsReconcileOrReadd: true,
+          replacementCandidate: wabaList.replacementCandidate || null,
+          availablePhones: wabaList.phones || [],
+          error: regRes.error,
+        };
+      }
+
+      if (regRes.needsOtp || regRes.code === 133006) {
+        return {
+          success: false,
+          code: "NEEDS_OTP_VERIFICATION",
+          needsOtpVerification: true,
+          error: regRes.error,
+        };
+      }
+
+      return {
+        success: false,
+        code: regRes.code || null,
+        subcode: regRes.subcode || null,
+        fbtraceId: regRes.fbtraceId || null,
+        pinMismatch: Boolean(regRes.pinMismatch || regRes.code === 133005),
+        rateLimitedRegistration: Boolean(regRes.rateLimitedRegistration),
+        requiresWhatsAppManagerFallback: true,
+        recoveryUrl: this.getWhatsAppManagerRecoveryUrl(),
+        error:
+          regRes.pinMismatch || regRes.code === 133005
+            ? "A Meta recusou sobrescrever o PIN existente pela API (erro 133005). Como último recurso, desative a verificação em duas etapas no WhatsApp Manager via confirmação por e-mail e volte para cadastrar o novo PIN."
+            : regRes.error || "A Meta recusou redefinir e registrar o PIN diretamente pela API.",
+      };
+    }
+
+    const vaultRes = this._savePinToVault(null, pinCheck.pin, setPinRes.success ? "reset" : "register");
+    const refreshed = await this.checkConnectionStatus({ retryOnNetworkError: false });
+
     return {
       success: true,
+      data: refreshed.data || this.getAccountInfo(),
       hasSavedPin: vaultRes.saved,
       updatedAt: vaultRes.updatedAt,
+      resetViaApi: Boolean(setPinRes.success),
     };
+  }
+
+  /**
+   * Altera ou redefine o PIN de verificação em duas etapas (6 dígitos).
+   * Para linhas PENDING/DISCONNECTED, delega ao fluxo API-First resetAndRegisterPin.
+   * @param {string} newPin
+   */
+  async changeTwoStepPin(newPin) {
+    return this.resetAndRegisterPin(newPin);
   }
 
   /**
@@ -536,4 +1115,5 @@ const metaAccountService = new MetaAccountService();
 module.exports = {
   MetaAccountService,
   metaAccountService,
+  classifyPhoneState,
 };

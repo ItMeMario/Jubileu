@@ -10,9 +10,16 @@ contextBridge.exposeInMainWorld("zweiPremiumApi", {
   testConnection: (config) => ipcRenderer.invoke("meta:test-connection", config),
   getAccountHealth: () => ipcRenderer.invoke("meta:get-account-health"),
 
-  // Registro de Número (PENDING -> CONNECTED) & Gestão de PIN 2FA
+  // Registro de Número (PENDING -> CONNECTED), Gestão Multi-Número, OTP & PIN 2FA
   registerPhoneNumber: (pin) => ipcRenderer.invoke("meta:register-phone-number", pin),
+  resetAndRegisterPin: (newPin) => ipcRenderer.invoke("meta:reset-and-register-pin", newPin),
   changeTwoStepPin: (newPin) => ipcRenderer.invoke("meta:change-two-step-pin", newPin),
+  listWabaPhones: () => ipcRenderer.invoke("meta:list-waba-phones"),
+  switchPhoneNumber: (phoneNumberId) => ipcRenderer.invoke("meta:switch-phone-number", phoneNumberId),
+  addPhoneNumber: (params) => ipcRenderer.invoke("meta:add-phone-number", params),
+  requestVerificationCode: (params) => ipcRenderer.invoke("meta:request-verification-code", params),
+  verifyVerificationCode: (params) => ipcRenderer.invoke("meta:verify-verification-code", params),
+  deregisterPhoneNumber: () => ipcRenderer.invoke("meta:deregister-phone-number"),
   getSavedPinStatus: () => ipcRenderer.invoke("meta:get-saved-pin-status"),
   revealSavedPin: () => ipcRenderer.invoke("meta:reveal-saved-pin"),
   clearSavedPin: () => ipcRenderer.invoke("meta:clear-saved-pin"),

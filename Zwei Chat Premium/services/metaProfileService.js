@@ -121,6 +121,12 @@ class MetaProfileService {
     if (String(acct.platformType || "").toUpperCase() === "SMB") {
       return "Este número está em modo Coexistência (vinculado ao app WhatsApp Business no celular). A Meta bloqueia alterações de perfil via API nesse modo — edite foto, descrição e links diretamente no aplicativo WhatsApp Business do aparelho.";
     }
+    if (String(acct.phoneStatus || "").toUpperCase() === "DELETED" || acct.phoneDeleted) {
+      return "Este Phone Number ID foi removido/deletado na Meta. Clique em 'Trocar / Gerenciar Números' em Configurações para sincronizar o novo ID recadastrado ou adicionar o número novamente.";
+    }
+    if (String(acct.phoneState || "").toUpperCase() === "UNVERIFIED") {
+      return "Este número ainda precisa ser confirmado por código SMS ou Ligação em 'Trocar / Gerenciar Números' antes de editar o perfil.";
+    }
     if (String(acct.phoneStatus || "").toUpperCase() === "PENDING") {
       return "Este número ainda está com status PENDING (pendente de registro) na Meta Cloud API. Clique em 'Ativar Número na Cloud API' acima para concluir o registro com seu PIN de 6 dígitos.";
     }

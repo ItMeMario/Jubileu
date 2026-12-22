@@ -8,6 +8,41 @@ const metaConfig = require("../config/metaConfig");
 const { metaAccountService } = require("./metaAccountService");
 const { storagePaths } = require("./storagePaths");
 
+const DEAD_PHONE_STATUSES = new Set(["DELETED", "BANNED", "MIGRATED"]);
+
+/**
+ * Seleciona a melhor linha telefônica de uma WABA com múltiplos números:
+ * 1) Honra preResolvedPhoneId (se não estiver DELETED/BANNED/MIGRATED)
+ * 2) Prioriza linhas vivas CONNECTED -> PENDING (VERIFIED) -> VERIFIED -> primeira viva
+ * @param {Array<object>} phones
+ * @param {string|null} [preResolvedPhoneId=null]
+ * @returns {object|null}
+ */
+function selectBestPhone(phones = [], preResolvedPhoneId = null) {
+  if (!Array.isArray(phones) || phones.length === 0) return null;
+  const isAlive = (p) => !DEAD_PHONE_STATUSES.has(String(p?.status || "").toUpperCase());
+
+  if (preResolvedPhoneId) {
+    const exact = phones.find((p) => String(p?.id) === String(preResolvedPhoneId));
+    if (exact && isAlive(exact)) return exact;
+  }
+
+  const alive = phones.filter(isAlive);
+  const pool = alive.length > 0 ? alive : phones;
+
+  return (
+    pool.find((p) => String(p?.status || "").toUpperCase() === "CONNECTED") ||
+    pool.find(
+      (p) =>
+        String(p?.status || "").toUpperCase() === "PENDING" &&
+        String(p?.code_verification_status || "").toUpperCase() === "VERIFIED"
+    ) ||
+    pool.find((p) => String(p?.code_verification_status || "").toUpperCase() === "VERIFIED") ||
+    pool.find((p) => Boolean(p?.verified_name)) ||
+    pool[0]
+  );
+}
+
 class MetaOnboardingService {
   /**
    * Gera um token de estado aleatório (CSRF State Token) de alta entropia
@@ -318,9 +353,14 @@ class MetaOnboardingService {
   ) {
     console.log(`🔍 [WABA Discovery] Iniciando resolução de WABA e Telefone... (preResolvedWabaId: ${preResolvedWabaId || "nenhum"})`);
 
-    // Se o backend seguro já resolveu tanto o WABA ID quanto o Telefone completo, retorna direto
+    const preferredPhoneId = preResolvedPhone?.id ? String(preResolvedPhone.id).trim() : null;
+
+    // Se o backend seguro já resolveu tanto o WABA ID quanto o Telefone completo, valida se não está DELETED
     if (preResolvedWabaId && preResolvedPhone && preResolvedPhone.id) {
-      if (!preResolvedPhone.display_phone_number && userAccessToken) {
+      let preResolvedIsDead = DEAD_PHONE_STATUSES.has(
+        String(preResolvedPhone.status || "").toUpperCase()
+      );
+      if ((!preResolvedPhone.display_phone_number || !preResolvedPhone.status) && userAccessToken) {
         try {
           const config = metaConfig.getConfig();
           const singlePhoneRes = await axios.get(
@@ -328,23 +368,35 @@ class MetaOnboardingService {
             {
               params: {
                 access_token: userAccessToken,
-                fields: "id,display_phone_number,verified_name,quality_rating,code_verification_status",
+                fields:
+                  "id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type",
               },
               timeout: 10000,
             }
           );
           if (singlePhoneRes.data && singlePhoneRes.data.id) {
             preResolvedPhone = singlePhoneRes.data;
+            preResolvedIsDead = DEAD_PHONE_STATUSES.has(
+              String(preResolvedPhone.status || "").toUpperCase()
+            );
           }
         } catch (e) {
-          // Mantém o ID pré-resolvido mesmo se a consulta de detalhes adicionais falhar
+          const errMsg = String(e.response?.data?.error?.message || e.message || "");
+          if (/deleted|does not exist/i.test(errMsg) || e.response?.data?.error?.error_subcode === 33) {
+            preResolvedIsDead = true;
+          }
         }
       }
-      console.log(`✅ [WABA Discovery] Utilizando credenciais pré-resolvidas: WABA=${preResolvedWabaId}, Phone=${preResolvedPhone.id || preResolvedPhone.display_phone_number}`);
-      return {
-        wabaId: preResolvedWabaId,
-        phone: preResolvedPhone,
-      };
+
+      if (!preResolvedIsDead) {
+        console.log(`✅ [WABA Discovery] Utilizando credenciais pré-resolvidas: WABA=${preResolvedWabaId}, Phone=${preResolvedPhone.id || preResolvedPhone.display_phone_number} (status=${preResolvedPhone.status || "UNKNOWN"})`);
+        return {
+          wabaId: preResolvedWabaId,
+          phone: preResolvedPhone,
+        };
+      }
+      console.warn(`⚠️ [WABA Discovery] Phone pré-resolvido (${preResolvedPhone.id}) está DELETED/inativo; reconsultando números ativos da WABA ${preResolvedWabaId}...`);
+      preResolvedPhone = null;
     }
 
     const config = metaConfig.getConfig();
@@ -402,7 +454,7 @@ class MetaOnboardingService {
                 {
                   params: {
                     access_token: userAccessToken,
-                    fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status}",
+                    fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type}",
                   },
                   timeout: 10000,
                 }
@@ -413,7 +465,7 @@ class MetaOnboardingService {
                 discoveryMethod = `debug_token.business_owned (${bizId})`;
                 const phones = ownedList[0].phone_numbers?.data || [];
                 if (phones.length > 0) {
-                  discoveredPhone = phones.find((p) => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+                  discoveredPhone = selectBestPhone(phones, preferredPhoneId);
                 }
                 break;
               }
@@ -439,7 +491,7 @@ class MetaOnboardingService {
           {
             params: {
               access_token: userAccessToken,
-              fields: "id,name,businesses{id,name,owned_whatsapp_business_accounts{id,name,currency,timezone_id,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status}},client_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name}}}",
+              fields: "id,name,businesses{id,name,owned_whatsapp_business_accounts{id,name,currency,timezone_id,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type}},client_whatsapp_business_accounts{id,name,phone_numbers{id,display_phone_number,verified_name,status,platform_type}}}",
             },
             timeout: 10000,
           }
@@ -457,7 +509,7 @@ class MetaOnboardingService {
 
             const phones = ownedAccounts[0].phone_numbers?.data || [];
             if (phones.length > 0) {
-              discoveredPhone = phones.find(p => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+              discoveredPhone = selectBestPhone(phones, preferredPhoneId);
               console.log(`📱 [WABA Discovery] Linha telefônica associada encontrada: ${discoveredPhone.display_phone_number || discoveredPhone.id}`);
             }
             break;
@@ -471,7 +523,7 @@ class MetaOnboardingService {
 
             const phones = clientAccounts[0].phone_numbers?.data || [];
             if (phones.length > 0) {
-              discoveredPhone = phones.find(p => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+              discoveredPhone = selectBestPhone(phones, preferredPhoneId);
             }
             break;
           }
@@ -499,7 +551,7 @@ class MetaOnboardingService {
                 {
                   params: {
                     access_token: userAccessToken,
-                    fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status}",
+                    fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type}",
                   },
                   timeout: 10000,
                 }
@@ -513,7 +565,7 @@ class MetaOnboardingService {
 
                 const phones = ownedList[0].phone_numbers?.data || [];
                 if (phones.length > 0) {
-                  discoveredPhone = phones.find(p => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+                  discoveredPhone = selectBestPhone(phones, preferredPhoneId);
                 }
                 break;
               }
@@ -538,7 +590,7 @@ class MetaOnboardingService {
           {
             params: {
               access_token: userAccessToken,
-              fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status}",
+              fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type}",
             },
             timeout: 10000,
           }
@@ -554,7 +606,7 @@ class MetaOnboardingService {
 
           const phones = accounts[0].phone_numbers?.data || [];
           if (phones.length > 0) {
-            discoveredPhone = phones.find(p => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+            discoveredPhone = selectBestPhone(phones, preferredPhoneId);
           }
         }
       } catch (fallbackErr) {
@@ -573,7 +625,7 @@ class MetaOnboardingService {
           {
             params: {
               access_token: userAccessToken,
-              fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status}",
+              fields: "id,name,phone_numbers{id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type}",
             },
             timeout: 10000,
           }
@@ -589,7 +641,7 @@ class MetaOnboardingService {
 
           const phones = directAccounts[0].phone_numbers?.data || [];
           if (phones.length > 0) {
-            discoveredPhone = phones.find(p => p.code_verification_status === "VERIFIED" || p.verified_name) || phones[0];
+            discoveredPhone = selectBestPhone(phones, preferredPhoneId);
           }
         }
       } catch (directErr) {
@@ -626,7 +678,7 @@ class MetaOnboardingService {
           params: {
             access_token: userAccessToken,
             fields:
-              "id,display_phone_number,verified_name,quality_rating,code_verification_status",
+              "id,display_phone_number,verified_name,quality_rating,code_verification_status,status,platform_type",
           },
           timeout: 10000,
         }
@@ -641,12 +693,8 @@ class MetaOnboardingService {
         );
       }
 
-      // Prioriza número com verificação confirmada ou nome aprovado caso haja múltiplos
-      const verifiedPhone = phones.find(
-        (p) => p.code_verification_status === "VERIFIED" || p.verified_name
-      );
-      const primaryPhone = verifiedPhone || phones[0];
-      console.log(`📱 [Phone Discovery] Linha primária selecionada: ${primaryPhone.display_phone_number || primaryPhone.id} (ID: ${primaryPhone.id})`);
+      const primaryPhone = selectBestPhone(phones, preferredPhoneId);
+      console.log(`📱 [Phone Discovery] Linha primária selecionada: ${primaryPhone.display_phone_number || primaryPhone.id} (ID: ${primaryPhone.id}, status: ${primaryPhone.status || "UNKNOWN"})`);
 
       return {
         wabaId,
@@ -866,4 +914,5 @@ const metaOnboardingService = new MetaOnboardingService();
 module.exports = {
   MetaOnboardingService,
   metaOnboardingService,
+  selectBestPhone,
 };

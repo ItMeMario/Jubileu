@@ -3,14 +3,43 @@
 
 import { $ } from "./domUtils.js";
 import { customAlert, customConfirm } from "../utils/confirmModal.js";
+import { toastSuccess, toastError } from "../utils/toastNotification.js";
 import { openPinModal } from "../utils/pinModal.js";
+import { openPhoneManagerModal } from "../utils/phoneManagerModal.js";
 import { initBusinessProfile } from "./businessProfileModule.js";
 
 let businessProfileController = null;
 let latestAccountData = null;
 
 /**
- * Abre o fluxo de Ativação/Gestão/Recuperação de PIN 2FA e sincroniza a tela ao concluir
+ * Abre o Gerenciador Multi-Número / Cadastro / Verificação OTP e sincroniza a tela ao concluir
+ */
+async function launchPhoneManagerFlow(api, initialTab = "list", callbacks = {}) {
+  const result = await openPhoneManagerModal(api, {
+    initialTab,
+    accountData: latestAccountData,
+  });
+
+  if (result && (result.completed || result.switched)) {
+    const refreshedHealth = await loadConfigForm(api);
+    if (typeof callbacks.onConfigSaved === "function") {
+      await callbacks.onConfigSaved();
+    }
+
+    if (result.nextAction === "open_pin_register") {
+      await launchPinModalFlow(
+        api,
+        "register",
+        { accountData: refreshedHealth?.data || latestAccountData },
+        callbacks
+      );
+    }
+  }
+  return result;
+}
+
+/**
+ * Abre o fluxo de Ativação/Gestão/Redefinição API-First de PIN 2FA e encadeia com Gerenciador/OTP se necessário
  */
 async function launchPinModalFlow(api, mode, extra = {}, callbacks = {}) {
   const acct = extra.accountData || latestAccountData || {};
@@ -19,6 +48,7 @@ async function launchPinModalFlow(api, mode, extra = {}, callbacks = {}) {
     displayPhoneNumber: acct.displayPhoneNumber || "",
     verifiedName: acct.verifiedName || "",
     phoneStatus: acct.phoneStatus || "UNKNOWN",
+    phoneState: acct.phoneState || acct.phoneStatus || "UNKNOWN",
     postOnboarding: Boolean(extra.postOnboarding),
   });
 
@@ -27,6 +57,10 @@ async function launchPinModalFlow(api, mode, extra = {}, callbacks = {}) {
     if (typeof callbacks.onConfigSaved === "function") {
       await callbacks.onConfigSaved();
     }
+  } else if (result && result.nextAction === "open_phone_manager") {
+    await launchPhoneManagerFlow(api, "list", callbacks);
+  } else if (result && result.nextAction === "open_phone_verify") {
+    await launchPhoneManagerFlow(api, "verify", callbacks);
   }
   return result;
 }
@@ -44,7 +78,13 @@ export async function loadConfigForm(api) {
 
   // Campos do estado conectado
   const connStatusPill = $("#conn-status-pill");
+  const connDeletedBanner = $("#conn-deleted-banner");
+  const connDeletedBannerTitle = $("#conn-deleted-banner-title");
+  const connDeletedBannerDesc = $("#conn-deleted-banner-desc");
+  const btnReconcileReplacement = $("#btn-reconcile-replacement-phone");
+  const btnVerifyUnverified = $("#btn-verify-unverified-phone");
   const connPendingBanner = $("#conn-pending-banner");
+  const btnManagePhones = $("#btn-manage-phones");
   const btnManagePin = $("#btn-manage-pin");
   const connFooterNote = $("#view-connected .connected-footer-note span");
   const connVerifiedName = $("#conn-verified-name");
@@ -82,15 +122,32 @@ export async function loadConfigForm(api) {
       const data = health.data;
       latestAccountData = data;
       const phoneStatus = String(data.phoneStatus || "").toUpperCase();
+      const phoneState = String(data.phoneState || phoneStatus || "CONNECTED").toUpperCase();
       const platformType = String(data.platformType || "").toUpperCase();
-      const isPendingCloudApi = phoneStatus === "PENDING" && platformType !== "SMB";
+      const isDeletedOrBanned = Boolean(data.phoneDeleted) || phoneState === "DELETED" || phoneState === "BANNED";
+      const isUnverified = !isDeletedOrBanned && phoneState === "UNVERIFIED";
+      const isPendingOrDisconnected =
+        !isDeletedOrBanned &&
+        !isUnverified &&
+        (phoneState === "PENDING" || phoneState === "DISCONNECTED") &&
+        platformType !== "SMB";
 
       // Exibe card de Conectado e oculta Onboarding
       if (viewDisconnected) viewDisconnected.style.display = "none";
       if (viewConnected) viewConnected.style.display = "block";
+      if (btnManagePhones) btnManagePhones.style.display = "inline-flex";
 
       if (settingsQuickStatus) {
-        if (isPendingCloudApi) {
+        if (isDeletedOrBanned) {
+          settingsQuickStatus.className = "status-pill status-red";
+          settingsQuickStatus.innerHTML =
+            phoneState === "BANNED"
+              ? '<span class="status-dot"></span> Linha Restrita'
+              : '<span class="status-dot"></span> Número Deletado';
+        } else if (isUnverified) {
+          settingsQuickStatus.className = "status-pill status-yellow";
+          settingsQuickStatus.innerHTML = '<span class="status-dot"></span> Verificação Pendente';
+        } else if (isPendingOrDisconnected) {
           settingsQuickStatus.className = "status-pill status-yellow";
           settingsQuickStatus.innerHTML = '<span class="status-dot"></span> Registro Pendente';
         } else {
@@ -100,32 +157,92 @@ export async function loadConfigForm(api) {
       }
 
       if (connStatusPill) {
-        if (isPendingCloudApi) {
+        if (isDeletedOrBanned) {
+          connStatusPill.className = "status-pill status-red";
+          connStatusPill.innerHTML =
+            phoneState === "BANNED"
+              ? '<span class="status-dot"></span> Linha Bloqueada / Restrita na Meta'
+              : '<span class="status-dot"></span> Número Deletado na Meta (ID antigo)';
+        } else if (isUnverified) {
           connStatusPill.className = "status-pill status-yellow";
-          connStatusPill.innerHTML = '<span class="status-dot"></span> Registro Pendente (PENDING)';
+          connStatusPill.innerHTML = '<span class="status-dot"></span> Verificação SMS/Ligação Pendente';
+        } else if (isPendingOrDisconnected) {
+          connStatusPill.className = "status-pill status-yellow";
+          connStatusPill.innerHTML =
+            phoneState === "DISCONNECTED"
+              ? '<span class="status-dot"></span> Desconectado na Cloud API'
+              : '<span class="status-dot"></span> Registro Pendente (PENDING)';
         } else {
           connStatusPill.className = "status-pill status-green";
           connStatusPill.innerHTML = '<span class="status-dot"></span> WhatsApp Conectado e Operacional';
         }
       }
 
+      if (connDeletedBanner) {
+        if (isDeletedOrBanned || isUnverified) {
+          connDeletedBanner.style.display = "flex";
+          connDeletedBanner.classList.toggle("is-warning", isUnverified);
+          const candidate = data.replacementCandidate || null;
+
+          if (isUnverified) {
+            if (connDeletedBannerTitle) {
+              connDeletedBannerTitle.textContent = "📲 Confirmação por SMS ou Ligação Pendente";
+            }
+            if (connDeletedBannerDesc) {
+              connDeletedBannerDesc.textContent =
+                "Este número já está na sua conta Meta, mas ainda precisa confirmar o código de 6 dígitos por SMS ou Ligação antes de definir o PIN e operar.";
+            }
+            if (btnReconcileReplacement) btnReconcileReplacement.style.display = "none";
+            if (btnVerifyUnverified) btnVerifyUnverified.style.display = "inline-flex";
+          } else {
+            if (connDeletedBannerTitle) {
+              connDeletedBannerTitle.textContent =
+                phoneState === "BANNED"
+                  ? "🚫 Linha restrita/bloqueada na Meta"
+                  : "⚠️ Número deletado na Meta (Phone Number ID desatualizado)";
+            }
+            if (connDeletedBannerDesc) {
+              connDeletedBannerDesc.textContent = candidate
+                ? `O ID antigo foi removido na Meta, mas encontramos o número ${candidate.displayPhoneNumber} ativo/recadastrado na sua conta (novo ID ${candidate.id} • ${candidate.phoneState}). Clique ao lado para reconectar em 1 clique.`
+                : "O Phone Number ID salvo nesta máquina foi deletado/desativado na Meta. Troque para outro número da sua conta ou recadastre o telefone direto aqui pelo Zwei.";
+            }
+            if (btnReconcileReplacement) {
+              btnReconcileReplacement.style.display = candidate ? "inline-flex" : "none";
+            }
+            if (btnVerifyUnverified) btnVerifyUnverified.style.display = "none";
+          }
+        } else {
+          connDeletedBanner.style.display = "none";
+        }
+      }
+
       if (connPendingBanner) {
-        connPendingBanner.style.display = isPendingCloudApi ? "flex" : "none";
+        connPendingBanner.style.display = isPendingOrDisconnected ? "flex" : "none";
       }
 
       if (btnManagePin) {
-        if (platformType === "SMB") {
+        if (platformType === "SMB" || isDeletedOrBanned || isUnverified) {
           btnManagePin.style.display = "none";
         } else {
           btnManagePin.style.display = "inline-flex";
-          btnManagePin.textContent = isPendingCloudApi ? "🔐 Ativar Número (PIN)" : "🔐 Gerenciar PIN";
+          btnManagePin.textContent = isPendingOrDisconnected ? "🔐 Ativar Número (PIN)" : "🔐 Gerenciar PIN";
         }
       }
 
       if (connFooterNote) {
-        connFooterNote.textContent = isPendingCloudApi
-          ? "⚠️ Conclua o registro acima com seu PIN de 6 dígitos para ativar disparos, respostas automáticas e edição de perfil."
-          : "💡 Seu robô está pronto para disparos em massa oficiais e atendimento automático.";
+        if (isDeletedOrBanned) {
+          connFooterNote.textContent =
+            "⚠️ Esta linha não pode enviar mensagens enquanto apontar para um ID deletado. Use os botões acima para sincronizar ou recadastrar o número.";
+        } else if (isUnverified) {
+          connFooterNote.textContent =
+            "📲 Conclua a verificação por SMS/Ligação acima e em seguida defina o PIN de 6 dígitos para liberar sua linha.";
+        } else if (isPendingOrDisconnected) {
+          connFooterNote.textContent =
+            "⚠️ Conclua o registro acima com seu PIN de 6 dígitos para ativar disparos, respostas automáticas e edição de perfil.";
+        } else {
+          connFooterNote.textContent =
+            "💡 Seu robô está pronto para disparos em massa oficiais e atendimento automático.";
+        }
       }
 
       if (connVerifiedName) connVerifiedName.textContent = data.verifiedName || "Nome Comercial Registrado";
@@ -149,14 +266,18 @@ export async function loadConfigForm(api) {
           verifiedName: data.verifiedName || "Nome Comercial Registrado",
           displayPhoneNumber: data.displayPhoneNumber || "",
           phoneStatus: data.phoneStatus || "",
+          phoneState: phoneState,
+          phoneDeleted: Boolean(data.phoneDeleted),
           platformType: data.platformType || "",
         });
       }
       return health;
     } else if (health && health.hasSavedCredentials && health.transientError) {
       latestAccountData = health.data || null;
+      if (connDeletedBanner) connDeletedBanner.style.display = "none";
       if (connPendingBanner) connPendingBanner.style.display = "none";
       if (btnManagePin) btnManagePin.style.display = "none";
+      if (btnManagePhones) btnManagePhones.style.display = "none";
       // Credenciais existem e estão preservadas, mas houve falha temporária de rede/Meta:
       // NÃO retorna ao onboarding para evitar dar a impressão de desconexão
       if (viewDisconnected) viewDisconnected.style.display = "none";
@@ -183,8 +304,10 @@ export async function loadConfigForm(api) {
       return health;
     } else {
       latestAccountData = null;
+      if (connDeletedBanner) connDeletedBanner.style.display = "none";
       if (connPendingBanner) connPendingBanner.style.display = "none";
       if (btnManagePin) btnManagePin.style.display = "none";
+      if (btnManagePhones) btnManagePhones.style.display = "none";
       // Exibe card de Onboarding e oculta Conectado
       if (viewDisconnected) viewDisconnected.style.display = "block";
       if (viewConnected) viewConnected.style.display = "none";
@@ -226,22 +349,84 @@ export function initSettings(api, callbacks = {}) {
   // Inicializa o sub-módulo de Edição de Perfil Comercial do WhatsApp
   businessProfileController = initBusinessProfile(api, {
     onRequestActivatePhone: () => launchPinModalFlow(api, "register", {}, callbacks),
+    onRequestManagePhones: () => launchPhoneManagerFlow(api, "list", callbacks),
+    onRequestVerifyPhone: () => launchPhoneManagerFlow(api, "verify", callbacks),
   });
 
-  // Botões de Onboarding, Registro/PIN 2FA e Conexão Comercial
+  // Botões de Onboarding, Multi-Número, OTP, Registro/PIN 2FA e Conexão Comercial
   const btnStartOnboarding = $("#btn-start-onboarding");
   const btnOnboardingText = $("#btn-onboarding-text");
   const btnRefreshSettings = $("#btn-refresh-settings-status");
   const btnDisconnectAccount = $("#btn-disconnect-account");
+  const btnManagePhones = $("#btn-manage-phones");
   const btnManagePin = $("#btn-manage-pin");
   const btnActivatePendingPhone = $("#btn-activate-pending-phone");
   const btnPendingForgotPin = $("#btn-pending-forgot-pin");
+  const btnReconcileReplacement = $("#btn-reconcile-replacement-phone");
+  const btnVerifyUnverified = $("#btn-verify-unverified-phone");
+  const btnOpenPhoneManagerFromBanner = $("#btn-open-phone-manager-from-banner");
+
+  if (btnManagePhones) {
+    btnManagePhones.addEventListener("click", async () => {
+      await launchPhoneManagerFlow(api, "list", callbacks);
+    });
+  }
+
+  if (btnOpenPhoneManagerFromBanner) {
+    btnOpenPhoneManagerFromBanner.addEventListener("click", async () => {
+      await launchPhoneManagerFlow(api, "list", callbacks);
+    });
+  }
+
+  if (btnVerifyUnverified) {
+    btnVerifyUnverified.addEventListener("click", async () => {
+      await launchPhoneManagerFlow(api, "verify", callbacks);
+    });
+  }
+
+  if (btnReconcileReplacement) {
+    btnReconcileReplacement.addEventListener("click", async () => {
+      const candidate = latestAccountData?.replacementCandidate;
+      if (!candidate || !candidate.id) {
+        await launchPhoneManagerFlow(api, "list", callbacks);
+        return;
+      }
+      btnReconcileReplacement.disabled = true;
+      btnReconcileReplacement.textContent = "⏳ Reconectando...";
+      try {
+        const res = await api.switchPhoneNumber(candidate.id);
+        if (res && res.success) {
+          toastSuccess(
+            "Linha sincronizada com o novo ID!",
+            `Agora operando com ${candidate.displayPhoneNumber} (ID ${candidate.id}).`
+          );
+          const nextHealth = await loadConfigForm(api);
+          if (typeof callbacks.onConfigSaved === "function") {
+            await callbacks.onConfigSaved();
+          }
+          const nextState = String(nextHealth?.data?.phoneState || "").toUpperCase();
+          if (nextState === "UNVERIFIED") {
+            await launchPhoneManagerFlow(api, "verify", callbacks);
+          } else if (nextState === "PENDING" || nextState === "DISCONNECTED") {
+            await launchPinModalFlow(api, "register", { accountData: nextHealth?.data }, callbacks);
+          }
+        } else {
+          toastError("Erro ao sincronizar", res?.error || "Não foi possível trocar para o novo ID.");
+        }
+      } catch (err) {
+        toastError("Erro ao sincronizar", err.message);
+      } finally {
+        btnReconcileReplacement.disabled = false;
+        btnReconcileReplacement.textContent = "✨ Reconectar ao Novo ID Detectado";
+      }
+    });
+  }
 
   if (btnManagePin) {
     btnManagePin.addEventListener("click", async () => {
-      const isPending =
-        String(latestAccountData?.phoneStatus || "").toUpperCase() === "PENDING";
-      await launchPinModalFlow(api, isPending ? "register" : "change", {}, callbacks);
+      const st = String(latestAccountData?.phoneState || latestAccountData?.phoneStatus || "").toUpperCase();
+      const needsReg = st === "PENDING" || st === "DISCONNECTED";
+      await launchPinModalFlow(api, needsReg ? "register" : "change", {}, callbacks);
     });
   }
 
@@ -293,11 +478,14 @@ export function initSettings(api, callbacks = {}) {
           }
 
           const acct = latestHealth?.data || res.data?.health || {};
-          const isPendingCloudApi =
-            String(acct.phoneStatus || "").toUpperCase() === "PENDING" &&
-            String(acct.platformType || "").toUpperCase() !== "SMB";
+          const acctState = String(acct.phoneState || acct.phoneStatus || "").toUpperCase();
+          const acctPlatform = String(acct.platformType || "").toUpperCase();
 
-          if (isPendingCloudApi) {
+          if (acctState === "DELETED" || acct.phoneDeleted) {
+            await launchPhoneManagerFlow(api, "list", callbacks);
+          } else if (acctState === "UNVERIFIED") {
+            await launchPhoneManagerFlow(api, "verify", callbacks);
+          } else if ((acctState === "PENDING" || acctState === "DISCONNECTED") && acctPlatform !== "SMB") {
             await launchPinModalFlow(
               api,
               "register",

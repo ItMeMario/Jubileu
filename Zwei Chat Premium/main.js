@@ -134,7 +134,7 @@ function registerIpcHandlers() {
     return metaAccountService.checkConnectionStatus();
   });
 
-  // Registro na Meta Cloud API (PENDING -> CONNECTED) & Gestão de PIN 2FA (cofre DPAPI local)
+  // Registro na Meta Cloud API (PENDING -> CONNECTED), Gestão Multi-Número, OTP & PIN 2FA
   ipcMain.handle("meta:register-phone-number", async (_event, pin) => {
     const res = await metaAccountService.registerPhoneNumber(pin);
     if (res && res.success) {
@@ -143,8 +143,60 @@ function registerIpcHandlers() {
     return res;
   });
 
+  ipcMain.handle("meta:reset-and-register-pin", async (_event, newPin) => {
+    const res = await metaAccountService.resetAndRegisterPin(newPin);
+    if (res && res.success) {
+      metaProfileService.clearCache();
+    }
+    return res;
+  });
+
   ipcMain.handle("meta:change-two-step-pin", async (_event, newPin) => {
-    return metaAccountService.changeTwoStepPin(newPin);
+    const res = await metaAccountService.changeTwoStepPin(newPin);
+    if (res && res.success) {
+      metaProfileService.clearCache();
+    }
+    return res;
+  });
+
+  ipcMain.handle("meta:list-waba-phones", async () => {
+    return metaAccountService.listWabaPhoneNumbers();
+  });
+
+  ipcMain.handle("meta:switch-phone-number", async (_event, phoneNumberId) => {
+    const res = await metaAccountService.switchActivePhoneNumber(phoneNumberId);
+    if (res && res.success) {
+      metaProfileService.clearCache();
+    }
+    return res;
+  });
+
+  ipcMain.handle("meta:add-phone-number", async (_event, params) => {
+    const res = await metaAccountService.addPhoneNumberToWaba(params || {});
+    if (res && res.success) {
+      metaProfileService.clearCache();
+    }
+    return res;
+  });
+
+  ipcMain.handle("meta:request-verification-code", async (_event, params) => {
+    return metaAccountService.requestPhoneVerificationCode(params || {});
+  });
+
+  ipcMain.handle("meta:verify-verification-code", async (_event, params) => {
+    const res = await metaAccountService.verifyPhoneVerificationCode(params || {});
+    if (res && res.success) {
+      metaProfileService.clearCache();
+    }
+    return res;
+  });
+
+  ipcMain.handle("meta:deregister-phone-number", async () => {
+    const res = await metaAccountService.deregisterPhoneNumber();
+    if (res && res.success) {
+      metaProfileService.clearCache();
+    }
+    return res;
   });
 
   ipcMain.handle("meta:get-saved-pin-status", () => {
