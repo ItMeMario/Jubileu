@@ -5,12 +5,58 @@ const { BrowserWindow, app } = require("electron");
 const metaConfig = require("../config/metaConfig");
 const { metaOnboardingService } = require("./metaOnboardingService");
 
+const ALLOWED_BILLING_HOSTS = new Set(["business.facebook.com"]);
+
+/**
+ * Remove o token Electron/x.y.z do User-Agent para compatibilidade plena com Meta Embedded Signup e Billing Hub
+ * @param {string} ua
+ * @returns {string}
+ */
+function cleanElectronUserAgent(ua) {
+  if (!ua || typeof ua !== "string") return "";
+  return ua.replace(/\s*Electron\/[\d.]+/i, "");
+}
+
+/**
+ * Valida estritamente se uma URL é um destino oficial de cobrança/pagamentos da Meta (HTTPS + business.facebook.com)
+ * @param {string} urlStr
+ * @returns {boolean}
+ */
+function isAllowedMetaBillingUrl(urlStr) {
+  if (!urlStr || typeof urlStr !== "string") return false;
+  try {
+    const parsed = new URL(urlStr.trim());
+    return parsed.protocol === "https:" && ALLOWED_BILLING_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch (_err) {
+    return false;
+  }
+}
+
+/**
+ * Permite apenas popups HTTPS legítimos (ex.: verificação 3D Secure bancária ou sub-janelas da Meta)
+ * @param {string} urlStr
+ * @returns {boolean}
+ */
+function isSafeHttpsPopupUrl(urlStr) {
+  if (!urlStr || typeof urlStr !== "string") return false;
+  try {
+    const parsed = new URL(urlStr.trim());
+    return parsed.protocol === "https:";
+  } catch (_err) {
+    return false;
+  }
+}
+
 class OAuthDialogManager {
+  constructor() {
+    this._activeBillingWindow = null;
+  }
+
   /**
    * Abre a janela modal do Electron apontando para o fluxo oficial de login da Meta
    * Intercepta a navegação de retorno para extrair o código de autorização OAuth
    * @param {BrowserWindow} parentWindow - Janela principal pai
-   * @returns {Promise<{ success: boolean, code?: string, redirectUri?: string, cancelled?: boolean, error?: string }>}
+   * @returns {Promise<{ success: boolean, code?: string, redirectUri?: string, preResolvedWabaId?: string|null, preResolvedPhoneId?: string|null, preResolvedBusinessId?: string|null, cancelled?: boolean, error?: string }>}
    */
   openMetaAuthDialog(parentWindow) {
     return new Promise((resolve) => {
@@ -44,15 +90,49 @@ class OAuthDialogManager {
 
       // Remove identificador Electron do User-Agent para compatibilidade plena com o fluxo Embedded Signup v4 da Meta
       const defaultUa = authWindow.webContents.getUserAgent();
-      if (defaultUa) {
-        authWindow.webContents.setUserAgent(
-          defaultUa.replace(/\s*Electron\/[\d.]+/i, "")
-        );
+      const cleanedUa = cleanElectronUserAgent(defaultUa);
+      if (cleanedUa) {
+        authWindow.webContents.setUserAgent(cleanedUa);
       }
+
+      // Trata popups legítimos disparados dentro do Embedded Signup (ex.: botão "Adicionar forma de pagamento")
+      authWindow.webContents.setWindowOpenHandler(({ url: popupUrl }) => {
+        if (!isSafeHttpsPopupUrl(popupUrl)) {
+          return { action: "deny" };
+        }
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            width: 1080,
+            height: 760,
+            minWidth: 720,
+            minHeight: 580,
+            title: "Meta Business - Configuração",
+            backgroundColor: "#11151c",
+            autoHideMenuBar: true,
+            webPreferences: {
+              nodeIntegration: false,
+              contextIsolation: true,
+              sandbox: true,
+              devTools: !app.isPackaged,
+            },
+          },
+        };
+      });
+
+      authWindow.webContents.on("did-create-window", (childWindow) => {
+        try {
+          const childUa = cleanElectronUserAgent(childWindow.webContents.getUserAgent());
+          if (childUa) {
+            childWindow.webContents.setUserAgent(childUa);
+          }
+        } catch (_uaErr) {}
+      });
 
       let isResolved = false;
       let capturedWabaId = null;
       let capturedPhoneId = null;
+      let capturedBusinessId = null;
 
       const finish = (result) => {
         if (!isResolved) {
@@ -140,6 +220,10 @@ class OAuthDialogManager {
               capturedPhoneId = String(detail.phone_number_id);
               console.log(`📱 [OAuthDialog] Phone Number ID capturado via evento Meta: ${capturedPhoneId}`);
             }
+            if (detail.business_id && !capturedBusinessId) {
+              capturedBusinessId = String(detail.business_id);
+              console.log(`🏢 [OAuthDialog] Business ID capturado via evento Meta: ${capturedBusinessId}`);
+            }
           } catch (e) {
             console.warn("Aviso ao processar mensagem do Embedded Signup:", e.message);
           }
@@ -169,19 +253,23 @@ class OAuthDialogManager {
               (parsed.searchParams.has("code") ||
                 parsed.searchParams.has("error")));
 
-          // Inspeciona se a URL de callback ou hash traz waba_id / phone_number_id
+          // Inspeciona se a URL de callback ou hash traz waba_id / phone_number_id / business_id
           const urlWaba = parsed.searchParams.get("waba_id") || parsed.searchParams.get("wabaId");
           const urlPhone = parsed.searchParams.get("phone_number_id") || parsed.searchParams.get("phoneNumberId");
+          const urlBusiness = parsed.searchParams.get("business_id") || parsed.searchParams.get("businessId");
           if (urlWaba && !capturedWabaId) capturedWabaId = urlWaba;
           if (urlPhone && !capturedPhoneId) capturedPhoneId = urlPhone;
+          if (urlBusiness && !capturedBusinessId) capturedBusinessId = urlBusiness;
 
           if (parsed.hash) {
             try {
               const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ""));
               const hashWaba = hashParams.get("waba_id") || hashParams.get("wabaId");
               const hashPhone = hashParams.get("phone_number_id") || hashParams.get("phoneNumberId");
+              const hashBusiness = hashParams.get("business_id") || hashParams.get("businessId");
               if (hashWaba && !capturedWabaId) capturedWabaId = hashWaba;
               if (hashPhone && !capturedPhoneId) capturedPhoneId = hashPhone;
+              if (hashBusiness && !capturedBusinessId) capturedBusinessId = hashBusiness;
             } catch (hashErr) {}
           }
 
@@ -205,7 +293,7 @@ class OAuthDialogManager {
                 return;
               }
 
-              console.log(`✅ [OAuthDialog] Autorização Meta bem-sucedida. WABA pré-resolvido: ${capturedWabaId || "nenhum"}, Phone pré-resolvido: ${capturedPhoneId || "nenhum"}`);
+              console.log(`✅ [OAuthDialog] Autorização Meta bem-sucedida. WABA pré-resolvido: ${capturedWabaId || "nenhum"}, Phone pré-resolvido: ${capturedPhoneId || "nenhum"}, Business pré-resolvido: ${capturedBusinessId || "nenhum"}`);
               finish({
                 success: true,
                 code,
@@ -213,6 +301,7 @@ class OAuthDialogManager {
                 state: incomingState,
                 preResolvedWabaId: capturedWabaId,
                 preResolvedPhoneId: capturedPhoneId,
+                preResolvedBusinessId: capturedBusinessId,
               });
             } else if (error) {
               finish({
@@ -280,10 +369,163 @@ class OAuthDialogManager {
       });
     });
   }
+
+  /**
+   * Abre uma janela dedicada do Electron (reaproveitando os cookies da sessão Meta)
+   * apontando diretamente para o Billing Hub / Forma de Pagamento da WABA do cliente.
+   * Por segurança PCI-DSS, nenhum script é injetado nesta janela.
+   *
+   * @param {BrowserWindow} parentWindow - Janela principal pai
+   * @param {{ url: string, title?: string }} options
+   * @returns {Promise<{ success: boolean, closedByUser?: boolean, alreadyOpen?: boolean, durationMs?: number, error?: string }>}
+   */
+  openMetaBillingDialog(parentWindow, options = {}) {
+    return new Promise((resolve) => {
+      const targetUrl = String(options?.url || "").trim();
+      const windowTitle = String(
+        options?.title || "Forma de Pagamento - Meta WhatsApp Business"
+      ).trim();
+
+      if (!isAllowedMetaBillingUrl(targetUrl)) {
+        resolve({
+          success: false,
+          error: "URL oficial de pagamento da Meta inválida ou não autorizada.",
+        });
+        return;
+      }
+
+      // Evita abrir múltiplas janelas de pagamento simultâneas
+      if (this._activeBillingWindow && !this._activeBillingWindow.isDestroyed()) {
+        try {
+          if (this._activeBillingWindow.isMinimized()) {
+            this._activeBillingWindow.restore();
+          }
+          this._activeBillingWindow.focus();
+          this._activeBillingWindow.loadURL(targetUrl).catch(() => {});
+        } catch (_focusErr) {}
+        resolve({ success: true, alreadyOpen: true });
+        return;
+      }
+
+      const isValidParent = parentWindow && !parentWindow.isDestroyed();
+      const openedAt = Date.now();
+      let isResolved = false;
+      let loadedAtLeastOnce = false;
+
+      let billingWindow = new BrowserWindow({
+        width: 1120,
+        height: 780,
+        minWidth: 820,
+        minHeight: 620,
+        parent: isValidParent ? parentWindow : null,
+        modal: false,
+        title: windowTitle,
+        backgroundColor: "#11151c",
+        autoHideMenuBar: true,
+        webPreferences: {
+          nodeIntegration: false,
+          contextIsolation: true,
+          sandbox: true,
+          devTools: !app.isPackaged,
+        },
+      });
+
+      this._activeBillingWindow = billingWindow;
+
+      const cleanedUa = cleanElectronUserAgent(billingWindow.webContents.getUserAgent());
+      if (cleanedUa) {
+        billingWindow.webContents.setUserAgent(cleanedUa);
+      }
+
+      // Permite sub-janelas HTTPS (ex.: autenticação 3D Secure bancária ou login Meta) de forma isolada
+      billingWindow.webContents.setWindowOpenHandler(({ url: popupUrl }) => {
+        if (!isSafeHttpsPopupUrl(popupUrl)) {
+          return { action: "deny" };
+        }
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            width: 900,
+            height: 700,
+            minWidth: 520,
+            minHeight: 520,
+            title: "Verificação Meta / Pagamento",
+            backgroundColor: "#11151c",
+            autoHideMenuBar: true,
+            webPreferences: {
+              nodeIntegration: false,
+              contextIsolation: true,
+              sandbox: true,
+              devTools: !app.isPackaged,
+            },
+          },
+        };
+      });
+
+      billingWindow.webContents.on("did-create-window", (childWindow) => {
+        try {
+          const childUa = cleanElectronUserAgent(childWindow.webContents.getUserAgent());
+          if (childUa) {
+            childWindow.webContents.setUserAgent(childUa);
+          }
+        } catch (_uaErr) {}
+      });
+
+      const finish = (result) => {
+        if (!isResolved) {
+          isResolved = true;
+          if (this._activeBillingWindow === billingWindow) {
+            this._activeBillingWindow = null;
+          }
+          if (billingWindow && !billingWindow.isDestroyed()) {
+            billingWindow.destroy();
+          }
+          billingWindow = null;
+          resolve(result);
+        }
+      };
+
+      billingWindow.webContents.on("did-finish-load", () => {
+        loadedAtLeastOnce = true;
+      });
+
+      billingWindow.webContents.on(
+        "did-fail-load",
+        (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+          if (errorCode === -3 || !isMainFrame) return; // ERR_ABORTED ou sub-frame
+          if (!loadedAtLeastOnce) {
+            finish({
+              success: false,
+              error: `Não foi possível carregar a página de pagamento da Meta: ${errorDescription} (${errorCode})`,
+            });
+          }
+        }
+      );
+
+      billingWindow.on("closed", () => {
+        finish({
+          success: true,
+          closedByUser: true,
+          durationMs: Date.now() - openedAt,
+        });
+      });
+
+      console.log("💳 [BillingDialog] Abrindo janela de forma de pagamento da Meta:", targetUrl);
+      billingWindow.loadURL(targetUrl).catch((err) => {
+        finish({
+          success: false,
+          error: `Erro ao abrir página de pagamento da Meta: ${err.message}`,
+        });
+      });
+    });
+  }
 }
 
 const oauthDialogManager = new OAuthDialogManager();
 module.exports = {
   OAuthDialogManager,
   oauthDialogManager,
+  cleanElectronUserAgent,
+  isAllowedMetaBillingUrl,
+  isSafeHttpsPopupUrl,
 };

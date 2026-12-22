@@ -220,6 +220,103 @@ function registerIpcHandlers() {
     return { success: false, error: "URL oficial do WhatsApp Manager inválida." };
   });
 
+  // Forma de Pagamento / Billing Hub da Meta (Diagnóstico health_status + Janela Integrada)
+  ipcMain.handle("meta:get-billing-status", async () => {
+    return metaAccountService.checkBillingHealth();
+  });
+
+  ipcMain.handle("meta:open-billing-dialog", async (_event, options = {}) => {
+    try {
+      const target = String(options?.target || "primary").trim().toLowerCase();
+      const mode = String(options?.mode || "modal").trim().toLowerCase();
+
+      // Garante que temos o businessId mais recente antes de montar o deep link direto
+      let urls = metaAccountService.getBillingUrls();
+      if (!urls.businessId) {
+        try {
+          await metaAccountService.checkBillingHealth();
+          urls = metaAccountService.getBillingUrls();
+        } catch (_resolveErr) {}
+      }
+
+      const routeMap = {
+        primary: {
+          url: urls.primaryUrl,
+          title: "Forma de Pagamento - Meta WhatsApp Business",
+        },
+        payment_settings: {
+          url: urls.paymentSettingsUrl,
+          title: "Configurações de Pagamento - Meta Business",
+        },
+        whatsapp_manager: {
+          url: urls.whatsappManagerUrl,
+          title: "WhatsApp Manager - Meta Business",
+        },
+        billing_hub: {
+          url: urls.billingHubUrl,
+          title: "Cobrança e Pagamentos - Meta Business",
+        },
+      };
+
+      const selected = routeMap[target] || routeMap.primary;
+      const targetUrl = selected.url;
+
+      if (typeof targetUrl !== "string" || !targetUrl.startsWith("https://business.facebook.com/")) {
+        return { success: false, error: "URL oficial de pagamento da Meta inválida." };
+      }
+
+      if (mode === "external") {
+        await shell.openExternal(targetUrl);
+        return {
+          success: true,
+          mode: "external",
+          target,
+          url: targetUrl,
+          billingUrls: urls,
+        };
+      }
+
+      const dialogResult = await oauthDialogManager.openMetaBillingDialog(mainWindow, {
+        url: targetUrl,
+        title: selected.title,
+      });
+
+      if (!dialogResult.success) {
+        return {
+          success: false,
+          mode: "modal",
+          target,
+          url: targetUrl,
+          error: dialogResult.error || "Não foi possível abrir a página de pagamento da Meta.",
+        };
+      }
+
+      // Após o fechamento da janela de pagamento, reconsulta automaticamente o status da conta e pagamento
+      let health = null;
+      if (!dialogResult.alreadyOpen) {
+        try {
+          health = await metaAccountService.checkConnectionStatus({ retryOnNetworkError: false });
+        } catch (_recheckErr) {}
+      }
+
+      return {
+        success: true,
+        mode: "modal",
+        target,
+        url: targetUrl,
+        alreadyOpen: Boolean(dialogResult.alreadyOpen),
+        durationMs: dialogResult.durationMs || 0,
+        health,
+      };
+    } catch (err) {
+      log.error("Erro ao abrir janela de pagamento da Meta:", err);
+      return {
+        success: false,
+        error: err.message || "Erro inesperado ao abrir configurações de pagamento da Meta.",
+      };
+    }
+  });
+
   // Perfil Comercial do WhatsApp Business (Meta Cloud API)
   ipcMain.handle("meta:get-business-profile", async (_event, options) => {
     return metaProfileService.getProfile(options || {});
@@ -255,7 +352,8 @@ function registerIpcHandlers() {
         authResult.code,
         authResult.redirectUri,
         authResult.preResolvedWabaId || null,
-        authResult.preResolvedPhoneId || null
+        authResult.preResolvedPhoneId || null,
+        authResult.preResolvedBusinessId || null
       );
 
       if (onboardingResult.success) {
@@ -282,8 +380,8 @@ function registerIpcHandlers() {
     }
   });
 
-  ipcMain.handle("meta:complete-onboarding", async (_event, { authCode, redirectUri, preResolvedWabaId, preResolvedPhoneId }) => {
-    const result = await metaOnboardingService.completeOnboarding(authCode, redirectUri, preResolvedWabaId, preResolvedPhoneId);
+  ipcMain.handle("meta:complete-onboarding", async (_event, { authCode, redirectUri, preResolvedWabaId, preResolvedPhoneId, preResolvedBusinessId }) => {
+    const result = await metaOnboardingService.completeOnboarding(authCode, redirectUri, preResolvedWabaId, preResolvedPhoneId, preResolvedBusinessId);
     if (result && result.success) {
       metaProfileService.clearCache();
     }

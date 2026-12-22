@@ -132,7 +132,9 @@ function parseMetaErrorMessage(errorResponse) {
     case 130429:
       return "Limite de taxa de envio de mensagens atingido (Rate limit). Reduza o volume de disparos simultâneos.";
     case 131042:
-      return "Problema de elegibilidade da conta comercial ou forma de pagamento pendente no Gerenciador da Meta.";
+      return "Forma de pagamento pendente ou problema de cobrança na Meta. Acesse Configurações > 'Forma de Pagamento' no Zwei Chat Premium para adicionar ou corrigir seu cartão.";
+    case 141006:
+      return "Nenhuma forma de pagamento válida está vinculada à sua Conta do WhatsApp Business na Meta. Acesse Configurações > 'Forma de Pagamento' no Zwei Chat Premium para configurar seu cartão.";
     case 132000:
       return "O template de mensagem informado não existe ou não foi aprovado para o idioma solicitado.";
     case 132001:
@@ -163,6 +165,124 @@ function isDeletedPhoneMetaError(apiRes = {}) {
   return /has been deleted|was deleted|phone number.*deleted|object with id.*does not exist|foi removido\/deletado/i.test(
     combined
   );
+}
+
+/**
+ * Códigos oficiais da Meta que sinalizam pendência ou falha na forma de pagamento da WABA
+ */
+const PAYMENT_HEALTH_ERROR_CODES = Object.freeze([141006, 131042]);
+
+/**
+ * Normaliza e classifica o objeto `health_status` (e metadados como `owner_business_info`)
+ * retornado pela Graph API para detectar pendência de forma de pagamento e extrair `business_id`.
+ *
+ * @param {object} rawData - Resposta de GET /{wabaId}?fields=health_status,owner_business_info,... ou /{phoneId}?fields=health_status
+ * @returns {{
+ *   paymentStatus: "AVAILABLE"|"MISSING_OR_INVALID"|"BLOCKED_OTHER"|"UNKNOWN",
+ *   hasPaymentIssue: boolean,
+ *   canSendMessage: "AVAILABLE"|"LIMITED"|"BLOCKED"|"UNKNOWN",
+ *   paymentErrors: Array<{ entityType: string, entityId: string, code: number|null, description: string, possibleSolution: string }>,
+ *   otherErrors: Array<{ entityType: string, entityId: string, code: number|null, description: string, possibleSolution: string }>,
+ *   businessId: string|null,
+ *   businessName: string|null,
+ *   currency: string|null,
+ *   accountReviewStatus: string|null
+ * }}
+ */
+function extractPaymentHealth(rawData = {}) {
+  const safeData = rawData && typeof rawData === "object" ? rawData : {};
+  const health = safeData.health_status && typeof safeData.health_status === "object"
+    ? safeData.health_status
+    : null;
+
+  const ownerInfo =
+    safeData.owner_business_info && typeof safeData.owner_business_info === "object"
+      ? safeData.owner_business_info
+      : null;
+
+  let businessId =
+    ownerInfo?.id && /^\d+$/.test(String(ownerInfo.id).trim())
+      ? String(ownerInfo.id).trim()
+      : null;
+  const businessName = ownerInfo?.name ? String(ownerInfo.name).trim() : null;
+  const currency = safeData.currency ? String(safeData.currency).trim() : null;
+  const accountReviewStatus = safeData.account_review_status
+    ? String(safeData.account_review_status).trim().toUpperCase()
+    : null;
+
+  const rawCanSend = String(health?.can_send_message || "").trim().toUpperCase();
+  const canSendMessage = ["AVAILABLE", "LIMITED", "BLOCKED"].includes(rawCanSend)
+    ? rawCanSend
+    : "UNKNOWN";
+
+  const entities = Array.isArray(health?.entities) ? health.entities : [];
+  const paymentErrors = [];
+  const otherErrors = [];
+
+  for (const entity of entities) {
+    if (!entity || typeof entity !== "object") continue;
+    const entityType = String(entity.entity_type || "UNKNOWN").trim().toUpperCase();
+    const entityId = entity.id ? String(entity.id).trim() : "";
+
+    if (!businessId && entityType === "BUSINESS" && /^\d+$/.test(entityId)) {
+      businessId = entityId;
+    }
+
+    const errors = Array.isArray(entity.errors) ? entity.errors : [];
+    for (const err of errors) {
+      if (!err || typeof err !== "object") continue;
+      const numericCode =
+        err.error_code !== undefined && err.error_code !== null && !Number.isNaN(Number(err.error_code))
+          ? Number(err.error_code)
+          : null;
+      const description = String(err.error_description || err.message || "").trim();
+      const possibleSolution = String(err.possible_solution || "").trim();
+
+      const normalizedErr = {
+        entityType,
+        entityId,
+        code: numericCode,
+        description,
+        possibleSolution,
+      };
+
+      const isKnownPaymentCode =
+        numericCode !== null && PAYMENT_HEALTH_ERROR_CODES.includes(numericCode);
+      const mentionsPayment =
+        /payment\s*method|payment\s*account|billing|forma\s*de\s*pagamento|m[eé]todo\s*de\s*pagamento|cobran[cç]a/i.test(
+          `${description} ${possibleSolution}`
+        );
+
+      if (isKnownPaymentCode || mentionsPayment) {
+        paymentErrors.push(normalizedErr);
+      } else {
+        otherErrors.push(normalizedErr);
+      }
+    }
+  }
+
+  const hasPaymentIssue = paymentErrors.length > 0;
+  let paymentStatus = "UNKNOWN";
+
+  if (hasPaymentIssue) {
+    paymentStatus = "MISSING_OR_INVALID";
+  } else if (canSendMessage === "AVAILABLE") {
+    paymentStatus = "AVAILABLE";
+  } else if (canSendMessage === "BLOCKED" || canSendMessage === "LIMITED") {
+    paymentStatus = "BLOCKED_OTHER";
+  }
+
+  return {
+    paymentStatus,
+    hasPaymentIssue,
+    canSendMessage,
+    paymentErrors,
+    otherErrors,
+    businessId,
+    businessName,
+    currency,
+    accountReviewStatus,
+  };
 }
 
 /**
@@ -996,6 +1116,84 @@ class MetaApiClient {
   }
 
   /**
+   * Consulta a saúde de envio e status de pagamento da WABA (`health_status`) e o Portfólio Empresarial (`owner_business_info`).
+   * Aplica fallback progressivo para garantir compatibilidade entre versões/escopos da Meta Graph API.
+   * @param {string|null} [wabaIdOverride=null]
+   * @returns {Promise<{ success: boolean, data?: object, paymentHealth?: object, source?: string, error?: string, code?: number|null }>}
+   */
+  async getWabaHealthStatus(wabaIdOverride = null) {
+    const config = this.config.getConfig();
+    const wabaId = String(wabaIdOverride || config.wabaId || "").trim();
+    const phoneNumberId = String(config.phoneNumberId || "").trim();
+
+    if (!wabaId && !phoneNumberId) {
+      return {
+        success: false,
+        error: "WABA_ID e Phone Number ID não configurados para consultar saúde de pagamento.",
+      };
+    }
+
+    const baseApi = this.config.getApiBaseUrl();
+    let res = null;
+    let source = "waba_full";
+
+    if (wabaId) {
+      const fullFields = "id,name,currency,account_review_status,owner_business_info,health_status";
+      res = await this._request(
+        "GET",
+        `${baseApi}/${encodeURIComponent(wabaId)}?fields=${encodeURIComponent(fullFields)}`,
+        null,
+        {},
+        0,
+        { retryTransient: false }
+      );
+
+      // Fallback 1: alguns tokens não possuem permissão para owner_business_info/account_review_status
+      if (!res.success && (res.code === 100 || res.code === 10 || res.code === 200)) {
+        source = "waba_health_only";
+        res = await this._request(
+          "GET",
+          `${baseApi}/${encodeURIComponent(wabaId)}?fields=id,name,health_status`,
+          null,
+          {},
+          0,
+          { retryTransient: false }
+        );
+      }
+    }
+
+    // Fallback 2: consulta health_status diretamente no Phone Number ID
+    if ((!res || !res.success) && phoneNumberId) {
+      source = "phone_health";
+      const phoneRes = await this._request(
+        "GET",
+        `${baseApi}/${encodeURIComponent(phoneNumberId)}?fields=health_status`,
+        null,
+        {},
+        0,
+        { retryTransient: false }
+      );
+      if (phoneRes.success) {
+        res = phoneRes;
+      } else if (!res) {
+        res = phoneRes;
+      }
+    }
+
+    if (!res || !res.success) {
+      return res || { success: false, error: "Não foi possível consultar health_status na Meta." };
+    }
+
+    const paymentHealth = extractPaymentHealth(res.data || {});
+    return {
+      success: true,
+      source,
+      data: res.data,
+      paymentHealth,
+    };
+  }
+
+  /**
    * Lista templates cadastrados na conta WABA com suporte a limites e filtros
    * @param {number} [limit=100] - Quantidade máxima de templates a retornar
    * @param {object} [options={}] - Filtros opcionais (status, category, after)
@@ -1805,6 +2003,8 @@ module.exports = {
   normalizePhoneNumber,
   parseMetaErrorMessage,
   isDeletedPhoneMetaError,
+  PAYMENT_HEALTH_ERROR_CODES,
+  extractPaymentHealth,
   validateTwoStepPin,
   validateTemplateDefinition,
   normalizeTemplateText,

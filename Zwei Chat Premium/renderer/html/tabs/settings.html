@@ -47,7 +47,7 @@
           <div class="step-num">3</div>
           <div class="step-content">
             <h4>Forma de Pagamento</h4>
-            <p>Adicione seu cartão diretamente na Meta para a cobrança oficial de mensagens.</p>
+            <p>Adicione seu cartão na Meta para a cobrança oficial — ou configure depois em 1 clique aqui dentro do Zwei.</p>
           </div>
         </div>
       </div>
@@ -78,6 +78,9 @@
           </span>
         </div>
         <div class="connected-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-manage-payment" style="display: none;">
+            💳 Forma de Pagamento
+          </button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-manage-phones">
             📱 Trocar / Gerenciar Números
           </button>
@@ -130,6 +133,27 @@
         </div>
       </div>
 
+      <!-- Aviso e ação direta quando falta forma de pagamento na Meta (health_status código 141006) -->
+      <div class="payment-pending-banner" id="conn-payment-banner" style="display: none;">
+        <div class="pending-banner-content">
+          <div class="payment-banner-title" id="conn-payment-banner-title">💳 Forma de pagamento pendente na Meta</div>
+          <p class="payment-banner-desc" id="conn-payment-banner-desc">
+            Seu número está conectado, mas a Meta ainda não identificou um cartão válido vinculado à sua Conta de Mensagens. Adicione uma forma de pagamento para liberar disparos de templates e novas conversas.
+          </p>
+        </div>
+        <div class="pending-banner-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-add-payment-direct">
+            💳 Adicionar forma de pagamento (META)
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-payment-more-options">
+            ⚙️ Opções / Navegador
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-recheck-payment-status">
+            🔄 Verificar Status
+          </button>
+        </div>
+      </div>
+
       <div class="connected-details-grid">
         <div class="info-box">
           <div class="info-label">Nome Comercial Verificado</div>
@@ -155,6 +179,14 @@
           <div class="info-label">Capacidade Diária</div>
           <div class="info-value" id="conn-messaging-tier">TIER_1K</div>
           <div class="info-subtext">Limite diário de conversas</div>
+        </div>
+
+        <div class="info-box info-box-clickable" id="conn-payment-info-box" title="Clique para gerenciar a forma de pagamento na Meta">
+          <div class="info-label">Forma de Pagamento (Meta)</div>
+          <div class="info-value" id="conn-payment-status">
+            <span class="status-pill status-yellow"><span class="status-dot"></span> Verificar</span>
+          </div>
+          <div class="info-subtext" id="conn-payment-subtext">Clique para configurar ou revisar</div>
         </div>
       </div>
 
@@ -485,9 +517,16 @@
             <input type="password" class="form-control" id="cfg-access-token" placeholder="Bearer EAAG...">
           </div>
 
-          <div class="form-group">
-            <label for="cfg-verify-token">Webhook Verify Token:</label>
-            <input type="text" class="form-control" id="cfg-verify-token" placeholder="Token de handshake (ex: frase secreta)">
+          <div class="form-grid-2">
+            <div class="form-group">
+              <label for="cfg-business-id">Business Portfolio ID (Opcional):</label>
+              <input type="text" class="form-control" id="cfg-business-id" placeholder="Detectado automaticamente na Meta">
+            </div>
+
+            <div class="form-group">
+              <label for="cfg-verify-token">Webhook Verify Token:</label>
+              <input type="text" class="form-control" id="cfg-verify-token" placeholder="Token de handshake (ex: frase secreta)">
+            </div>
           </div>
 
           <!-- Seção Opcional de Desenvolvimento / Diagnóstico Avançado -->

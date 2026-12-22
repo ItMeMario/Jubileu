@@ -42,6 +42,76 @@ function classifyPhoneState(rawStatus, rawCodeVerification = "") {
   return "CONNECTED";
 }
 
+/**
+ * Monta URLs oficiais e seguras (estritamente https://business.facebook.com/...)
+ * para acesso direto às configurações de forma de pagamento / Billing Hub da WABA.
+ * Valida businessId e wabaId estritamente como dígitos numéricos para evitar injeção de parâmetros.
+ *
+ * @param {{ businessId?: string|null, wabaId?: string|null }} [params={}]
+ * @returns {{
+ *   primaryUrl: string,
+ *   paymentSettingsUrl: string,
+ *   whatsappManagerUrl: string,
+ *   billingHubUrl: string,
+ *   businessId: string|null,
+ *   wabaId: string|null
+ * }}
+ */
+function buildMetaBillingUrls({ businessId = null, wabaId = null } = {}) {
+  const cleanBusinessId = /^\d+$/.test(String(businessId || "").trim())
+    ? String(businessId).trim()
+    : null;
+  const cleanWabaId = /^\d+$/.test(String(wabaId || "").trim())
+    ? String(wabaId).trim()
+    : null;
+
+  let primaryUrl = "https://business.facebook.com/billing_hub/accounts";
+  if (cleanBusinessId && cleanWabaId) {
+    primaryUrl =
+      `https://business.facebook.com/billing_hub/accounts/details/` +
+      `?business_id=${encodeURIComponent(cleanBusinessId)}` +
+      `&asset_id=${encodeURIComponent(cleanWabaId)}` +
+      `&account_type=whatsapp-business-account`;
+  } else if (cleanBusinessId) {
+    primaryUrl = `https://business.facebook.com/billing_hub/accounts?business_id=${encodeURIComponent(cleanBusinessId)}`;
+  } else if (cleanWabaId) {
+    primaryUrl = `https://business.facebook.com/wa/manage/home/?waba_id=${encodeURIComponent(cleanWabaId)}`;
+  }
+
+  let paymentSettingsUrl = "https://business.facebook.com/billing_hub/payment_settings";
+  if (cleanBusinessId && cleanWabaId) {
+    paymentSettingsUrl =
+      `https://business.facebook.com/billing_hub/payment_settings/` +
+      `?business_id=${encodeURIComponent(cleanBusinessId)}` +
+      `&asset_id=${encodeURIComponent(cleanWabaId)}`;
+  } else if (cleanBusinessId) {
+    paymentSettingsUrl = `https://business.facebook.com/billing_hub/payment_settings/?business_id=${encodeURIComponent(cleanBusinessId)}`;
+  }
+
+  let whatsappManagerUrl = "https://business.facebook.com/wa/manage/home/";
+  if (cleanBusinessId && cleanWabaId) {
+    whatsappManagerUrl =
+      `https://business.facebook.com/latest/whatsapp_manager/overview/` +
+      `?business_id=${encodeURIComponent(cleanBusinessId)}` +
+      `&asset_id=${encodeURIComponent(cleanWabaId)}`;
+  } else if (cleanWabaId) {
+    whatsappManagerUrl = `https://business.facebook.com/wa/manage/home/?waba_id=${encodeURIComponent(cleanWabaId)}`;
+  }
+
+  const billingHubUrl = cleanBusinessId
+    ? `https://business.facebook.com/billing_hub/accounts?business_id=${encodeURIComponent(cleanBusinessId)}`
+    : "https://business.facebook.com/billing_hub/accounts";
+
+  return {
+    primaryUrl,
+    paymentSettingsUrl,
+    whatsappManagerUrl,
+    billingHubUrl,
+    businessId: cleanBusinessId,
+    wabaId: cleanWabaId,
+  };
+}
+
 function writeFileAtomic(targetPath, content) {
   const dir = path.dirname(targetPath);
   if (!fs.existsSync(dir)) {
@@ -89,6 +159,16 @@ class MetaAccountService {
       wabaPhoneCount: 0,
       replacementCandidate: null,
       availablePhones: [],
+      businessId: null,
+      businessName: null,
+      wabaCurrency: null,
+      paymentStatus: "UNKNOWN", // 'AVAILABLE' | 'MISSING_OR_INVALID' | 'BLOCKED_OTHER' | 'UNKNOWN'
+      hasPaymentIssue: false,
+      canSendMessage: "UNKNOWN", // 'AVAILABLE' | 'LIMITED' | 'BLOCKED' | 'UNKNOWN'
+      paymentErrors: [],
+      otherErrors: [],
+      healthCheckSupported: false,
+      billingUrls: null,
       lastCheckedAt: null,
       errorMessage: null,
     };
@@ -103,7 +183,144 @@ class MetaAccountService {
     return {
       ...this.accountInfo,
       hasSavedPin: pinStatus.hasSavedPin,
+      billingUrls: this.accountInfo.billingUrls || this.getBillingUrls(),
     };
+  }
+
+  /**
+   * Retorna as URLs oficiais e seguras para adicionar ou gerenciar a forma de pagamento na Meta
+   * @returns {{ primaryUrl: string, paymentSettingsUrl: string, whatsappManagerUrl: string, billingHubUrl: string, businessId: string|null, wabaId: string|null }}
+   */
+  getBillingUrls() {
+    const cfg = this.configManager.getConfig() || {};
+    const businessId = this.accountInfo.businessId || cfg.businessId || null;
+    const wabaId = cfg.wabaId || null;
+    return buildMetaBillingUrls({ businessId, wabaId });
+  }
+
+  /**
+   * Consulta a saúde de pagamento da WABA (`health_status` + `owner_business_info`) na Graph API,
+   * atualiza `this.accountInfo` e persiste automaticamente o `businessId` descoberto quando disponível.
+   * @param {{ persistDiscoveredBusinessId?: boolean }} [options={}]
+   */
+  async checkBillingHealth(options = {}) {
+    const persistDiscoveredBusinessId = options.persistDiscoveredBusinessId !== false;
+    const cfg = this.configManager.getConfig() || {};
+    const existingBusinessId = /^\d+$/.test(String(this.accountInfo.businessId || cfg.businessId || "").trim())
+      ? String(this.accountInfo.businessId || cfg.businessId).trim()
+      : null;
+    const wabaId = /^\d+$/.test(String(cfg.wabaId || "").trim()) ? String(cfg.wabaId).trim() : null;
+
+    const fallbackUrls = buildMetaBillingUrls({ businessId: existingBusinessId, wabaId });
+
+    if (typeof this.apiClient.getWabaHealthStatus !== "function") {
+      this.accountInfo.businessId = existingBusinessId;
+      this.accountInfo.billingUrls = fallbackUrls;
+      return {
+        success: false,
+        healthCheckSupported: false,
+        paymentStatus: this.accountInfo.paymentStatus || "UNKNOWN",
+        hasPaymentIssue: Boolean(this.accountInfo.hasPaymentIssue),
+        canSendMessage: this.accountInfo.canSendMessage || "UNKNOWN",
+        paymentErrors: this.accountInfo.paymentErrors || [],
+        otherErrors: this.accountInfo.otherErrors || [],
+        businessId: existingBusinessId,
+        businessName: this.accountInfo.businessName || null,
+        wabaId,
+        wabaCurrency: this.accountInfo.wabaCurrency || null,
+        billingUrls: fallbackUrls,
+      };
+    }
+
+    try {
+      const res = await this.apiClient.getWabaHealthStatus(wabaId);
+      if (!res || !res.success || !res.paymentHealth) {
+        this.accountInfo.businessId = existingBusinessId;
+        this.accountInfo.billingUrls = fallbackUrls;
+        return {
+          success: false,
+          healthCheckSupported: false,
+          paymentStatus: "UNKNOWN",
+          hasPaymentIssue: false,
+          canSendMessage: "UNKNOWN",
+          paymentErrors: [],
+          otherErrors: [],
+          businessId: existingBusinessId,
+          businessName: this.accountInfo.businessName || null,
+          wabaId,
+          wabaCurrency: this.accountInfo.wabaCurrency || null,
+          billingUrls: fallbackUrls,
+          error: res?.error || "Não foi possível consultar o status de pagamento na Meta.",
+        };
+      }
+
+      const ph = res.paymentHealth;
+      const resolvedBusinessId = ph.businessId || existingBusinessId || null;
+
+      // Persiste o Business Portfolio ID recém-descoberto para acelerar futuros deep links
+      if (
+        persistDiscoveredBusinessId &&
+        resolvedBusinessId &&
+        resolvedBusinessId !== String(cfg.businessId || "").trim()
+      ) {
+        try {
+          if (typeof this.configManager.saveToEnvFile === "function") {
+            this.configManager.saveToEnvFile({ businessId: resolvedBusinessId });
+          } else if (typeof this.configManager.updateConfig === "function") {
+            this.configManager.updateConfig({ businessId: resolvedBusinessId });
+          }
+        } catch (saveBizErr) {
+          console.warn("[MetaAccountService] Aviso ao persistir businessId:", saveBizErr.message);
+        }
+      }
+
+      const billingUrls = buildMetaBillingUrls({ businessId: resolvedBusinessId, wabaId });
+
+      this.accountInfo.businessId = resolvedBusinessId;
+      this.accountInfo.businessName = ph.businessName || this.accountInfo.businessName || null;
+      this.accountInfo.wabaCurrency = ph.currency || this.accountInfo.wabaCurrency || null;
+      this.accountInfo.paymentStatus = ph.paymentStatus || "UNKNOWN";
+      this.accountInfo.hasPaymentIssue = Boolean(ph.hasPaymentIssue);
+      this.accountInfo.canSendMessage = ph.canSendMessage || "UNKNOWN";
+      this.accountInfo.paymentErrors = Array.isArray(ph.paymentErrors) ? ph.paymentErrors : [];
+      this.accountInfo.otherErrors = Array.isArray(ph.otherErrors) ? ph.otherErrors : [];
+      this.accountInfo.healthCheckSupported = true;
+      this.accountInfo.billingUrls = billingUrls;
+
+      return {
+        success: true,
+        healthCheckSupported: true,
+        source: res.source || "waba_full",
+        paymentStatus: this.accountInfo.paymentStatus,
+        hasPaymentIssue: this.accountInfo.hasPaymentIssue,
+        canSendMessage: this.accountInfo.canSendMessage,
+        paymentErrors: this.accountInfo.paymentErrors,
+        otherErrors: this.accountInfo.otherErrors,
+        businessId: resolvedBusinessId,
+        businessName: this.accountInfo.businessName,
+        wabaId,
+        wabaCurrency: this.accountInfo.wabaCurrency,
+        billingUrls,
+      };
+    } catch (err) {
+      this.accountInfo.businessId = existingBusinessId;
+      this.accountInfo.billingUrls = fallbackUrls;
+      return {
+        success: false,
+        healthCheckSupported: false,
+        paymentStatus: "UNKNOWN",
+        hasPaymentIssue: false,
+        canSendMessage: "UNKNOWN",
+        paymentErrors: [],
+        otherErrors: [],
+        businessId: existingBusinessId,
+        businessName: this.accountInfo.businessName || null,
+        wabaId,
+        wabaCurrency: this.accountInfo.wabaCurrency || null,
+        billingUrls: fallbackUrls,
+        error: err.message || "Falha ao consultar saúde de pagamento na Meta.",
+      };
+    }
   }
 
   /**
@@ -621,6 +838,16 @@ class MetaAccountService {
         phoneState: "UNKNOWN",
         replacementCandidate: null,
         availablePhones: [],
+        businessId: null,
+        businessName: null,
+        wabaCurrency: null,
+        paymentStatus: "UNKNOWN",
+        hasPaymentIssue: false,
+        canSendMessage: "UNKNOWN",
+        paymentErrors: [],
+        otherErrors: [],
+        healthCheckSupported: false,
+        billingUrls: null,
         errorMessage: `Credenciais incompletas: ${validation.missing.join(", ")}`,
         lastCheckedAt: new Date(),
       };
@@ -690,6 +917,11 @@ class MetaAccountService {
             }
           } catch (_reconcileErr) {}
         }
+
+        // Consulta saúde de pagamento (health_status) e resolve businessId + deep links do Billing Hub
+        try {
+          await this.checkBillingHealth();
+        } catch (_billingErr) {}
 
         // Sincroniza o tier detectado com o serviço de rate limiting adaptativo
         try {
@@ -1116,4 +1348,5 @@ module.exports = {
   MetaAccountService,
   metaAccountService,
   classifyPhoneState,
+  buildMetaBillingUrls,
 };

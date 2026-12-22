@@ -25,6 +25,10 @@ contextBridge.exposeInMainWorld("zweiPremiumApi", {
   clearSavedPin: () => ipcRenderer.invoke("meta:clear-saved-pin"),
   openWhatsAppManager: () => ipcRenderer.invoke("meta:open-whatsapp-manager"),
 
+  // Forma de Pagamento / Billing Hub da Meta (Diagnóstico & Janela Integrada)
+  getBillingStatus: () => ipcRenderer.invoke("meta:get-billing-status"),
+  openBillingDialog: (options) => ipcRenderer.invoke("meta:open-billing-dialog", options),
+
   // Perfil Comercial do WhatsApp Business
   getBusinessProfile: (options) => ipcRenderer.invoke("meta:get-business-profile", options),
   updateBusinessProfile: (profileData) => ipcRenderer.invoke("meta:update-business-profile", profileData),

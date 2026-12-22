@@ -69,6 +69,7 @@ class MetaConfigManager {
       configId: resolvedConfigId,
       phoneNumberId: (envSource.META_PHONE_NUMBER_ID || "").trim(),
       wabaId: (envSource.META_WABA_ID || "").trim(),
+      businessId: (envSource.META_BUSINESS_ID || "").trim(),
       accessToken: "",
       appSecret: (envSource.META_APP_SECRET || "").trim(),
       verifyToken: (envSource.META_VERIFY_TOKEN || "").trim(),
@@ -186,6 +187,7 @@ class MetaConfigManager {
         configId: this.config.configId,
         phoneNumberId: this.config.phoneNumberId,
         wabaId: this.config.wabaId,
+        businessId: this.config.businessId || "",
         encryptedAccessToken: encryptedToken,
         verifyToken: this.config.verifyToken,
         updatedAt: new Date().toISOString(),
@@ -247,6 +249,10 @@ class MetaConfigManager {
           this.config.wabaId = String(backup.wabaId).trim();
           process.env.META_WABA_ID = this.config.wabaId;
         }
+        if (!this.config.businessId && backup.businessId) {
+          this.config.businessId = String(backup.businessId).trim();
+          process.env.META_BUSINESS_ID = this.config.businessId;
+        }
         if (!hasTokenInMemoryOrPending) {
           this._applyRawAccessToken(backup.encryptedAccessToken);
           this._ensureDecrypted();
@@ -295,6 +301,7 @@ class MetaConfigManager {
     if (newConfig.configId !== undefined) this.config.configId = String(newConfig.configId).trim();
     if (newConfig.phoneNumberId !== undefined) this.config.phoneNumberId = String(newConfig.phoneNumberId).trim();
     if (newConfig.wabaId !== undefined) this.config.wabaId = String(newConfig.wabaId).trim();
+    if (newConfig.businessId !== undefined) this.config.businessId = String(newConfig.businessId).trim();
     if (newConfig.accessToken !== undefined) {
       // Garante que o token armazenado em memória esteja sempre descriptografado quando possível
       this._applyRawAccessToken(newConfig.accessToken);
@@ -346,6 +353,7 @@ class MetaConfigManager {
       META_CONFIG_ID: this.config.configId,
       META_PHONE_NUMBER_ID: this.config.phoneNumberId,
       META_WABA_ID: this.config.wabaId,
+      META_BUSINESS_ID: this.config.businessId,
       META_ACCESS_TOKEN: encryptedToken,
       META_VERIFY_TOKEN: this.config.verifyToken,
       META_REDIRECT_URI: this.config.redirectUri,
@@ -397,6 +405,7 @@ class MetaConfigManager {
   clearCredentials() {
     this.config.phoneNumberId = "";
     this.config.wabaId = "";
+    this.config.businessId = "";
     this.config.accessToken = "";
     this._pendingEncryptedToken = "";
 
@@ -404,6 +413,7 @@ class MetaConfigManager {
       {
         phoneNumberId: "",
         wabaId: "",
+        businessId: "",
         accessToken: "",
       },
       { allowClearToken: true }

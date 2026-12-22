@@ -442,7 +442,7 @@ async function handleOAuthExchangeRequest(req, res) {
       }
     }
 
-    const { code, redirectUri, preResolvedWabaId, preResolvedPhoneId } = body || {};
+    const { code, redirectUri, preResolvedWabaId, preResolvedPhoneId, preResolvedBusinessId } = body || {};
 
     if (!code || typeof code !== "string" || !code.trim()) {
       return res.status(400).json({
@@ -500,6 +500,7 @@ async function handleOAuthExchangeRequest(req, res) {
 
     // 3. Inspeção e Resolução de WABA multi-nível (no servidor seguro)
     let wabaId = preResolvedWabaId ? String(preResolvedWabaId).trim() : null;
+    let businessId = preResolvedBusinessId ? String(preResolvedBusinessId).trim() : null;
     let primaryPhone = null;
 
     if (wabaId) {
@@ -555,6 +556,7 @@ async function handleOAuthExchangeRequest(req, res) {
               const ownedList = ownedRes.data?.data || [];
               if (ownedList.length > 0) {
                 wabaId = ownedList[0].id;
+                if (!businessId && bizId) businessId = String(bizId);
                 console.log(`✅ [Cloud OAuthExchange] WABA ID encontrado via business_management (${bizId}): ${wabaId}`);
                 const phones = ownedList[0].phone_numbers?.data || [];
                 if (phones.length > 0) {
@@ -594,6 +596,7 @@ async function handleOAuthExchangeRequest(req, res) {
           const ownedAccounts = b.owned_whatsapp_business_accounts?.data || [];
           if (ownedAccounts.length > 0) {
             wabaId = ownedAccounts[0].id;
+            if (!businessId && b.id) businessId = String(b.id);
             console.log(`✅ [Cloud OAuthExchange] WABA ID encontrado via businesses.owned (${b.name || b.id}): ${wabaId}`);
 
             const phones = ownedAccounts[0].phone_numbers?.data || [];
@@ -607,6 +610,7 @@ async function handleOAuthExchangeRequest(req, res) {
           const clientAccounts = b.client_whatsapp_business_accounts?.data || [];
           if (clientAccounts.length > 0) {
             wabaId = clientAccounts[0].id;
+            if (!businessId && b.id) businessId = String(b.id);
             console.log(`✅ [Cloud OAuthExchange] WABA ID encontrado via businesses.client (${b.name || b.id}): ${wabaId}`);
 
             const phones = clientAccounts[0].phone_numbers?.data || [];
@@ -645,6 +649,7 @@ async function handleOAuthExchangeRequest(req, res) {
               const ownedList = ownedRes.data?.data || [];
               if (ownedList.length > 0) {
                 wabaId = ownedList[0].id;
+                if (!businessId && b.id) businessId = String(b.id);
                 console.log(`✅ [Cloud OAuthExchange] WABA ID encontrado via iterativo (${b.name || b.id}): ${wabaId}`);
                 const phones = ownedList[0].phone_numbers?.data || [];
                 if (phones.length > 0) {
@@ -789,6 +794,7 @@ async function handleOAuthExchangeRequest(req, res) {
       tokenType: tokenData.token_type || "bearer",
       expiresIn: tokenData.expires_in || null,
       wabaId: wabaId || null,
+      businessId: businessId || null,
       phone: primaryPhone || null,
       firebaseCustomToken: firebaseCustomToken || null,
     });

@@ -225,7 +225,8 @@ class MetaOnboardingService {
     redirectUri = null,
     cloudEndpoint = null,
     preResolvedWabaId = null,
-    preResolvedPhoneId = null
+    preResolvedPhoneId = null,
+    preResolvedBusinessId = null
   ) {
     const effectiveRedirectUri = redirectUri || this.getDefaultRedirectUri();
     const cloudUrl = cloudEndpoint || this.getCloudFunctionsExchangeUrl();
@@ -241,6 +242,7 @@ class MetaOnboardingService {
             redirectUri: effectiveRedirectUri,
             preResolvedWabaId: preResolvedWabaId || null,
             preResolvedPhoneId: preResolvedPhoneId || null,
+            preResolvedBusinessId: preResolvedBusinessId || null,
           },
           {
             timeout: 20000,
@@ -254,6 +256,7 @@ class MetaOnboardingService {
             token_type: response.data.tokenType || response.data.token_type || "bearer",
             expires_in: response.data.expiresIn || response.data.expires_in,
             wabaId: response.data.wabaId || null,
+            businessId: response.data.businessId || preResolvedBusinessId || null,
             phone: response.data.phone || null,
             firebaseCustomToken: response.data.firebaseCustomToken || null,
           };
@@ -393,6 +396,7 @@ class MetaOnboardingService {
         return {
           wabaId: preResolvedWabaId,
           phone: preResolvedPhone,
+          businessId: null,
         };
       }
       console.warn(`⚠️ [WABA Discovery] Phone pré-resolvido (${preResolvedPhone.id}) está DELETED/inativo; reconsultando números ativos da WABA ${preResolvedWabaId}...`);
@@ -404,6 +408,7 @@ class MetaOnboardingService {
     const appSecret = config.appSecret || process.env.META_APP_SECRET;
 
     let wabaId = preResolvedWabaId ? String(preResolvedWabaId).trim() : null;
+    let discoveredBusinessId = null;
     let discoveredPhone = preResolvedPhone || null;
     let discoveryMethod = preResolvedWabaId ? "pre-resolved" : null;
 
@@ -462,6 +467,7 @@ class MetaOnboardingService {
               const ownedList = ownedRes.data?.data || [];
               if (ownedList.length > 0) {
                 wabaId = ownedList[0].id;
+                discoveredBusinessId = String(bizId);
                 discoveryMethod = `debug_token.business_owned (${bizId})`;
                 const phones = ownedList[0].phone_numbers?.data || [];
                 if (phones.length > 0) {
@@ -504,6 +510,7 @@ class MetaOnboardingService {
           const ownedAccounts = b.owned_whatsapp_business_accounts?.data || [];
           if (ownedAccounts.length > 0) {
             wabaId = ownedAccounts[0].id;
+            if (b.id) discoveredBusinessId = String(b.id);
             discoveryMethod = `businesses.owned (${b.name || b.id})`;
             console.log(`✅ [WABA Discovery] WABA ID encontrado via ${discoveryMethod}: ${wabaId}`);
 
@@ -518,6 +525,7 @@ class MetaOnboardingService {
           const clientAccounts = b.client_whatsapp_business_accounts?.data || [];
           if (clientAccounts.length > 0) {
             wabaId = clientAccounts[0].id;
+            if (b.id) discoveredBusinessId = String(b.id);
             discoveryMethod = `businesses.client (${b.name || b.id})`;
             console.log(`✅ [WABA Discovery] WABA ID encontrado via ${discoveryMethod}: ${wabaId}`);
 
@@ -560,6 +568,7 @@ class MetaOnboardingService {
               const ownedList = ownedRes.data?.data || [];
               if (ownedList.length > 0) {
                 wabaId = ownedList[0].id;
+                if (b.id) discoveredBusinessId = String(b.id);
                 discoveryMethod = `iterative.owned (${b.name || b.id})`;
                 console.log(`✅ [WABA Discovery] WABA ID encontrado via ${discoveryMethod}: ${wabaId}`);
 
@@ -664,7 +673,7 @@ class MetaOnboardingService {
     // Se o telefone já foi resolvido em um dos níveis acima ou no preResolvedPhone, retorna direto
     if (discoveredPhone) {
       console.log(`📱 [Phone Discovery] Utilizando linha telefônica já descoberta: ${discoveredPhone.display_phone_number || discoveredPhone.id} (ID: ${discoveredPhone.id})`);
-      return { wabaId, phone: discoveredPhone };
+      return { wabaId, phone: discoveredPhone, businessId: discoveredBusinessId || null };
     }
 
     // =========================================================================
@@ -699,6 +708,7 @@ class MetaOnboardingService {
       return {
         wabaId,
         phone: primaryPhone,
+        businessId: discoveredBusinessId || null,
       };
     } catch (phoneErr) {
       console.error(`❌ [Phone Discovery] Erro ao consultar números do WABA ${wabaId}:`, phoneErr.response?.data?.error?.message || phoneErr.message);
@@ -750,7 +760,8 @@ class MetaOnboardingService {
     authCode,
     redirectUri = null,
     preResolvedWabaId = null,
-    preResolvedPhoneId = null
+    preResolvedPhoneId = null,
+    preResolvedBusinessId = null
   ) {
     const config = metaConfig.getConfig();
     const effectiveRedirectUri = redirectUri || this.getDefaultRedirectUri();
@@ -763,10 +774,12 @@ class MetaOnboardingService {
       preResolvedInput: {
         wabaId: preResolvedWabaId || null,
         phoneId: preResolvedPhoneId || null,
+        businessId: preResolvedBusinessId || null,
       },
       stages: [],
       discovered: {
         wabaId: null,
+        businessId: null,
         phoneNumberId: null,
         displayPhoneNumber: null,
       },
@@ -775,14 +788,15 @@ class MetaOnboardingService {
     };
 
     try {
-      console.log(`⚡ [Onboarding] Trocando código de autorização por Access Token... (WABA prévio: ${preResolvedWabaId || "nenhum"})`);
+      console.log(`⚡ [Onboarding] Trocando código de autorização por Access Token... (WABA prévio: ${preResolvedWabaId || "nenhum"}, Business prévio: ${preResolvedBusinessId || "nenhum"})`);
       const t0 = Date.now();
       const tokenData = await this.exchangeCodeForToken(
         authCode,
         effectiveRedirectUri,
         null,
         preResolvedWabaId,
-        preResolvedPhoneId
+        preResolvedPhoneId,
+        preResolvedBusinessId
       );
       const userAccessToken = tokenData.access_token;
 
@@ -792,6 +806,7 @@ class MetaOnboardingService {
         tokenPreview: this.maskSecret(userAccessToken),
         tokenType: tokenData.token_type || "bearer",
         returnedWabaId: tokenData.wabaId || null,
+        returnedBusinessId: tokenData.businessId || null,
         returnedPhoneId: tokenData.phone?.id || null,
         hasCustomToken: !!tokenData.firebaseCustomToken,
         status: "OK",
@@ -799,26 +814,31 @@ class MetaOnboardingService {
 
       console.log("⚡ [Onboarding] Identificando WABA ID e Número do Cliente...");
       const t1 = Date.now();
-      const { wabaId, phone } = await this.fetchClientWabaAndPhone(
+      const { wabaId, phone, businessId: discoveredBusinessId } = await this.fetchClientWabaAndPhone(
         userAccessToken,
         tokenData.wabaId || preResolvedWabaId,
         tokenData.phone || (preResolvedPhoneId ? { id: preResolvedPhoneId } : null)
       );
 
+      const resolvedBusinessId =
+        preResolvedBusinessId || tokenData.businessId || discoveredBusinessId || null;
+
       diagnosticReport.discovered.wabaId = wabaId;
+      diagnosticReport.discovered.businessId = resolvedBusinessId;
       diagnosticReport.discovered.phoneNumberId = phone?.id || null;
       diagnosticReport.discovered.displayPhoneNumber = phone?.display_phone_number || null;
       diagnosticReport.stages.push({
         stage: "fetchClientWabaAndPhone",
         durationMs: Date.now() - t1,
         wabaId,
+        businessId: resolvedBusinessId,
         phoneNumberId: phone?.id || null,
         displayPhoneNumber: phone?.display_phone_number || null,
         verifiedName: phone?.verified_name || null,
         status: "OK",
       });
 
-      console.log(`⚡ [Onboarding] WABA encontrado: ${wabaId} | Número: ${phone.display_phone_number} (ID: ${phone.id})`);
+      console.log(`⚡ [Onboarding] WABA encontrado: ${wabaId} | Business: ${resolvedBusinessId || "a resolver"} | Número: ${phone.display_phone_number} (ID: ${phone.id})`);
 
       // Assina os webhooks para receber notificações
       const t2 = Date.now();
@@ -831,11 +851,15 @@ class MetaOnboardingService {
       });
 
       // Salva permanentemente as credenciais no .env e em memória
-      metaConfig.saveToEnvFile({
+      const credsToSave = {
         phoneNumberId: phone.id,
         wabaId: wabaId,
         accessToken: userAccessToken,
-      });
+      };
+      if (resolvedBusinessId) {
+        credsToSave.businessId = String(resolvedBusinessId).trim();
+      }
+      metaConfig.saveToEnvFile(credsToSave);
 
       // Vincula o tenant e opcionalmente autentica no FirebaseService
       try {
@@ -847,7 +871,7 @@ class MetaOnboardingService {
         console.warn("Aviso ao vincular tenant no FirebaseService:", fbErr.message);
       }
 
-      // Valida o status de saúde da nova conta
+      // Valida o status de saúde da nova conta (incluindo health_status / pagamento e owner_business_info)
       const health = await metaAccountService.checkConnectionStatus();
       diagnosticReport.stages.push({
         stage: "checkConnectionStatus",
@@ -862,6 +886,7 @@ class MetaOnboardingService {
         success: true,
         data: {
           wabaId,
+          businessId: health?.data?.businessId || resolvedBusinessId || null,
           phoneNumberId: phone.id,
           displayPhoneNumber: phone.display_phone_number || "",
           verifiedName: phone.verified_name || "Nome não cadastrado",
