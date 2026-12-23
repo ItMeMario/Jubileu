@@ -418,8 +418,12 @@ function registerIpcHandlers() {
     return metaTemplateService.createTemplate(templateData || {});
   });
 
-  ipcMain.handle("templates:update", async (_event, { templateId, components, category } = {}) => {
-    return metaTemplateService.updateTemplate(templateId, { components, category });
+  ipcMain.handle("templates:update", async (_event, { templateId, components, category, headerImagePayload } = {}) => {
+    return metaTemplateService.updateTemplate(templateId, { components, category, headerImagePayload });
+  });
+
+  ipcMain.handle("templates:inspect-group-link", async (_event, groupUrl) => {
+    return metaTemplateService.inspectWhatsAppGroupLink(groupUrl);
   });
 
   ipcMain.handle("templates:delete", async (_event, { templateName, templateId } = {}) => {

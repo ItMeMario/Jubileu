@@ -1,6 +1,6 @@
 {
   "name": "zwei-chat-premium",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Zwei Chat Premium - Versão Corporativa com Meta WhatsApp Cloud API e Firebase",
   "main": "main.js",
   "scripts": {
@@ -19,6 +19,7 @@
     "test:billing": "node tests/metaPaymentBilling.test.js",
     "test:persistence": "node tests/sessionPersistence.test.js",
     "test:window-preview": "node tests/window24hAndLinkPreview.test.js",
+    "test:group-templates": "node tests/groupInviteTemplateBroadcast.test.js",
     "test:updater": "node tests/updater.test.js",
     "dist": "npm run build:obfuscate && electron-builder --publish never",
     "dist:win": "npm run build:obfuscate && electron-builder --win --publish never",

@@ -94,8 +94,8 @@ export function initBroadcast(api, options = {}) {
   // 2. Configuração de Navegação entre Sub-abas
   setupSubtabsNavigation();
 
-  // 3. Configuração de Templates & Preview na Sub-aba 1
-  setupTemplatePreviewHandlers(options.getLoadedTemplates);
+  // 3. Configuração de Templates, Mídia de Cabeçalho, Botões Dinâmicos & Preview na Sub-aba 1
+  setupTemplatePreviewHandlers(api, options.getLoadedTemplates);
 
   // 4. Configuração de Contatos & Importação CSV na Sub-aba 2
   setupContactsManagementHandlers(api);

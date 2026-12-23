@@ -13,7 +13,9 @@ let currentFilter = "ALL";
 let searchQuery = "";
 let editorMode = "create"; // 'create' | 'edit'
 let editingTemplateId = null;
-let editorButtons = []; // array of { type: 'QUICK_REPLY'|'URL'|'PHONE_NUMBER', text: '', value: '' }
+let editorButtons = []; // array of { type: 'QUICK_REPLY'|'URL'|'PHONE_NUMBER', text: '', value: '', exampleSuffix?: '' }
+let editorHeaderImage = null; // { base64: string, dataUrl: string, fileName: string, mimeType: string } | null
+let editorExistingHeaderHandle = null;
 
 /**
  * Retorna os templates carregados em memória
@@ -447,6 +449,9 @@ function openEditor(mode = "create", tmpl = null) {
   const headerTypeSelect = $("#editor-tmpl-header-type");
   const headerTextInput = $("#editor-tmpl-header-text");
   const headerTextGroup = $("#editor-tmpl-header-text-group");
+  const headerImageGroup = $("#editor-tmpl-header-image-group");
+  const groupLinkInput = $("#editor-tmpl-group-link-input");
+  const groupFetchStatus = $("#editor-tmpl-group-fetch-status");
   const bodyTextarea = $("#editor-tmpl-body-text");
   const footerInput = $("#editor-tmpl-footer-text");
 
@@ -454,6 +459,14 @@ function openEditor(mode = "create", tmpl = null) {
   if (editorView) editorView.style.display = "block";
 
   editorButtons = [];
+  editorHeaderImage = null;
+  editorExistingHeaderHandle = null;
+  if (groupLinkInput) groupLinkInput.value = "";
+  if (groupFetchStatus) {
+    groupFetchStatus.textContent =
+      "Busca automaticamente a foto oficial do grupo e preenche o exemplo do botão URL.";
+    groupFetchStatus.style.color = "";
+  }
 
   if (mode === "create") {
     if (titleEl) titleEl.textContent = "Criar Novo Message Template";
@@ -470,6 +483,7 @@ function openEditor(mode = "create", tmpl = null) {
     if (langSelect) langSelect.value = "pt_BR";
     if (headerTypeSelect) headerTypeSelect.value = "NONE";
     if (headerTextGroup) headerTextGroup.style.display = "none";
+    if (headerImageGroup) headerImageGroup.style.display = "none";
     if (headerTextInput) headerTextInput.value = "";
     if (bodyTextarea) bodyTextarea.value = "";
     if (footerInput) footerInput.value = "";
@@ -498,14 +512,22 @@ function openEditor(mode = "create", tmpl = null) {
       if (headerTypeSelect) headerTypeSelect.value = header.format;
       if (header.format === "TEXT") {
         if (headerTextGroup) headerTextGroup.style.display = "block";
+        if (headerImageGroup) headerImageGroup.style.display = "none";
         if (headerTextInput) headerTextInput.value = header.text || "";
+      } else if (header.format === "IMAGE") {
+        if (headerTextGroup) headerTextGroup.style.display = "none";
+        if (headerImageGroup) headerImageGroup.style.display = "block";
+        if (headerTextInput) headerTextInput.value = "";
+        editorExistingHeaderHandle = header.exampleHandle || null;
       } else {
         if (headerTextGroup) headerTextGroup.style.display = "none";
+        if (headerImageGroup) headerImageGroup.style.display = "none";
         if (headerTextInput) headerTextInput.value = "";
       }
     } else {
       if (headerTypeSelect) headerTypeSelect.value = "NONE";
       if (headerTextGroup) headerTextGroup.style.display = "none";
+      if (headerImageGroup) headerImageGroup.style.display = "none";
       if (headerTextInput) headerTextInput.value = "";
     }
 
@@ -515,18 +537,95 @@ function openEditor(mode = "create", tmpl = null) {
     // Botões existentes
     if (Array.isArray(buttons)) {
       buttons.forEach((b) => {
+        const exampleVal = Array.isArray(b.example) && b.example[0] ? String(b.example[0]) : "";
         editorButtons.push({
           type: b.type || "QUICK_REPLY",
           text: b.text || b.title || "",
           value: b.url || b.phone_number || "",
+          exampleSuffix: exampleVal,
         });
       });
     }
   }
 
+  updateEditorHeaderImageUI();
   renderEditorButtons();
   updateBodyCharCount();
   renderLiveEditorPreview();
+}
+
+/**
+ * Atualiza a prévia e controles da imagem de cabeçalho no editor de templates
+ */
+function updateEditorHeaderImageUI() {
+  const previewWrap = $("#editor-tmpl-header-image-preview-wrap");
+  const previewImg = $("#editor-tmpl-header-image-preview");
+  const fileNameEl = $("#editor-tmpl-header-image-name");
+  const clearBtn = $("#btn-editor-clear-header-image");
+
+  if (editorHeaderImage && editorHeaderImage.dataUrl) {
+    if (previewWrap) previewWrap.style.display = "block";
+    if (previewImg) previewImg.src = editorHeaderImage.dataUrl;
+    if (fileNameEl) {
+      fileNameEl.textContent = `✅ ${editorHeaderImage.fileName || "imagem.jpg"} pronta para envio à Meta`;
+    }
+    if (clearBtn) clearBtn.style.display = "inline-flex";
+  } else {
+    if (previewWrap) previewWrap.style.display = "none";
+    if (previewImg) previewImg.removeAttribute("src");
+    if (clearBtn) clearBtn.style.display = "none";
+    if (fileNameEl) {
+      fileNameEl.textContent = editorExistingHeaderHandle
+        ? "Imagem de exemplo anterior já vinculada (ou selecione uma nova JPG/PNG)."
+        : "Nenhuma imagem selecionada (obrigatória para aprovação na Meta).";
+    }
+  }
+}
+
+/**
+ * Preenche o editor com o modelo pronto de Convite de Grupo WhatsApp (Imagem + Corpo + Botão URL Dinâmico)
+ */
+function applyGroupInvitePreset() {
+  const nameInput = $("#editor-tmpl-name");
+  const categorySelect = $("#editor-tmpl-category");
+  const headerTypeSelect = $("#editor-tmpl-header-type");
+  const headerTextGroup = $("#editor-tmpl-header-text-group");
+  const headerImageGroup = $("#editor-tmpl-header-image-group");
+  const bodyTextarea = $("#editor-tmpl-body-text");
+  const footerInput = $("#editor-tmpl-footer-text");
+
+  if (nameInput && !nameInput.disabled && !nameInput.value.trim()) {
+    nameInput.value = "convite_grupo_evento_v1";
+  }
+  if (categorySelect) categorySelect.value = "MARKETING";
+  if (headerTypeSelect) headerTypeSelect.value = "IMAGE";
+  if (headerTextGroup) headerTextGroup.style.display = "none";
+  if (headerImageGroup) headerImageGroup.style.display = "block";
+
+  if (bodyTextarea && !bodyTextarea.value.trim()) {
+    bodyTextarea.value =
+      "⭐ *Parabéns!* Sua presença está _confirmada!_ 🎉\nSalve meu contato e não apague esta conversa. 📲\n*Nos vemos no evento! Contamos com você!* 🤝✨\n\nClique no botão abaixo para entrar no grupo oficial do evento:";
+  }
+
+  if (footerInput && !footerInput.value.trim()) {
+    footerInput.value = "Convite oficial para o grupo do evento";
+  }
+
+  const hasUrlBtn = editorButtons.some((b) => b.type === "URL");
+  if (!hasUrlBtn) {
+    editorButtons.push({
+      type: "URL",
+      text: "Entrar no grupo",
+      value: "https://chat.whatsapp.com/{{1}}",
+      exampleSuffix: "https://chat.whatsapp.com/Htnzdt4oF4hFrGzpBD3xqS",
+    });
+  }
+
+  updateEditorHeaderImageUI();
+  renderEditorButtons();
+  updateBodyCharCount();
+  renderLiveEditorPreview();
+  $("#editor-tmpl-group-link-input")?.focus();
 }
 
 /**
@@ -575,6 +674,7 @@ function renderLiveEditorPreview() {
   const buttons = editorButtons.map((b) => ({
     type: b.type,
     text: b.text || "Botão",
+    url: b.type === "URL" ? b.value : undefined,
   }));
 
   const mockTmpl = {
@@ -597,6 +697,7 @@ function renderLiveEditorPreview() {
     elements,
     data: mockTmpl,
     values: {},
+    headerImageSrc: headerType === "IMAGE" ? editorHeaderImage?.dataUrl || null : null,
     emptyBodyMessage: "Comece a preencher o formulário para visualizar seu template aqui...",
   });
 }
@@ -698,44 +799,54 @@ function renderEditorButtons() {
 
   editorButtons.forEach((btn, index) => {
     const row = document.createElement("div");
-    row.className = "editor-button-item";
+    row.className = "editor-button-item editor-button-item-stack";
 
     const isUrl = btn.type === "URL";
     const isPhone = btn.type === "PHONE_NUMBER";
+    const isDynamicUrl = isUrl && /\{\{1\}\}/.test(String(btn.value || ""));
 
     row.innerHTML = `
-      <select class="form-control btn-type-select" style="max-width: 160px;">
-        <option value="QUICK_REPLY" ${btn.type === "QUICK_REPLY" ? "selected" : ""}>Resposta Rápida</option>
-        <option value="URL" ${btn.type === "URL" ? "selected" : ""}>Link / URL</option>
-        <option value="PHONE_NUMBER" ${btn.type === "PHONE_NUMBER" ? "selected" : ""}>Telefone / Ligar</option>
-      </select>
+      <div class="editor-button-main-row">
+        <select class="form-control btn-type-select" style="max-width: 160px;">
+          <option value="QUICK_REPLY" ${btn.type === "QUICK_REPLY" ? "selected" : ""}>Resposta Rápida</option>
+          <option value="URL" ${btn.type === "URL" ? "selected" : ""}>Link / URL</option>
+          <option value="PHONE_NUMBER" ${btn.type === "PHONE_NUMBER" ? "selected" : ""}>Telefone / Ligar</option>
+        </select>
 
-      <input type="text" class="form-control btn-text-input" placeholder="Texto do Botão (máx 25)" maxlength="25" value="${escapeHtml(btn.text)}">
+        <input type="text" class="form-control btn-text-input" placeholder="Texto do Botão (máx 25)" maxlength="25" value="${escapeHtml(btn.text)}">
 
-      <input type="text" class="form-control btn-val-input" placeholder="${isUrl ? "https://seusite.com/{{1}}" : isPhone ? "+5511999998888" : ""}" style="display: ${isUrl || isPhone ? "block" : "none"};" value="${escapeHtml(btn.value)}">
+        <input type="text" class="form-control btn-val-input" placeholder="${isUrl ? "https://chat.whatsapp.com/{{1}} ou link fixo" : isPhone ? "+5511999998888" : ""}" style="display: ${isUrl || isPhone ? "block" : "none"};" value="${escapeHtml(btn.value)}">
 
-      <button type="button" class="btn-icon-delete btn-remove-btn" title="Remover Botão">
-        <span>🗑️</span>
-      </button>
+        <button type="button" class="btn-icon-delete btn-remove-btn" title="Remover Botão">
+          <span>🗑️</span>
+        </button>
+      </div>
+      ${
+        isUrl
+          ? `<div class="editor-button-url-helper">
+              <span class="editor-url-mode-badge ${isDynamicUrl ? "is-dynamic" : ""}">
+                ${isDynamicUrl ? "🔁 Link Dinâmico ({{1}}) — reutilizável para vários grupos/campanhas" : "📌 Link Fixo — sempre abre esta mesma URL"}
+              </span>
+              <input type="text" class="form-control btn-example-input" style="display: ${isDynamicUrl ? "block" : "none"}; margin-top: 6px; font-size: 12px;" placeholder="URL de exemplo para aprovação da Meta (ex: https://chat.whatsapp.com/Htnzdt4oF4hFrGzpBD3xqS)" value="${escapeHtml(btn.exampleSuffix || "")}">
+            </div>`
+          : ""
+      }
     `;
 
     const typeSelect = row.querySelector(".btn-type-select");
     const textInput = row.querySelector(".btn-text-input");
     const valInput = row.querySelector(".btn-val-input");
+    const exampleInput = row.querySelector(".btn-example-input");
+    const modeBadge = row.querySelector(".editor-url-mode-badge");
     const removeBtn = row.querySelector(".btn-remove-btn");
 
     typeSelect?.addEventListener("change", (e) => {
       btn.type = e.target.value;
-      if (btn.type === "URL") {
-        valInput.style.display = "block";
-        valInput.placeholder = "https://seusite.com/{{1}}";
-      } else if (btn.type === "PHONE_NUMBER") {
-        valInput.style.display = "block";
-        valInput.placeholder = "+5511999998888";
-      } else {
-        valInput.style.display = "none";
+      if (btn.type !== "URL" && btn.type !== "PHONE_NUMBER") {
         btn.value = "";
+        btn.exampleSuffix = "";
       }
+      renderEditorButtons();
       renderLiveEditorPreview();
     });
 
@@ -746,7 +857,21 @@ function renderEditorButtons() {
 
     valInput?.addEventListener("input", (e) => {
       btn.value = e.target.value;
+      if (btn.type === "URL") {
+        const dynamicNow = /\{\{1\}\}/.test(btn.value);
+        if (exampleInput) exampleInput.style.display = dynamicNow ? "block" : "none";
+        if (modeBadge) {
+          modeBadge.classList.toggle("is-dynamic", dynamicNow);
+          modeBadge.textContent = dynamicNow
+            ? "🔁 Link Dinâmico ({{1}}) — reutilizável para vários grupos/campanhas"
+            : "📌 Link Fixo — sempre abre esta mesma URL";
+        }
+      }
       renderLiveEditorPreview();
+    });
+
+    exampleInput?.addEventListener("input", (e) => {
+      btn.exampleSuffix = e.target.value;
     });
 
     removeBtn?.addEventListener("click", () => {
@@ -808,6 +933,14 @@ async function submitTemplate(api) {
     }
   }
 
+  if (headerType === "IMAGE" && !editorHeaderImage && !editorExistingHeaderHandle) {
+    await customAlert(
+      "Templates com Cabeçalho de Imagem exigem uma imagem de exemplo para aprovação da Meta. Escolha uma imagem JPG/PNG ou clique em 'Carregar Grupo' para puxar a foto do grupo.",
+      "Imagem Obrigatória"
+    );
+    return;
+  }
+
   // 2. Construção dos componentes no formato esperado pela Meta Graph API
   const components = [];
 
@@ -818,10 +951,19 @@ async function submitTemplate(api) {
       format: "TEXT",
       text: headerText,
     });
+  } else if (headerType === "IMAGE") {
+    const imgHeader = {
+      type: "HEADER",
+      format: "IMAGE",
+    };
+    if (!editorHeaderImage && editorExistingHeaderHandle) {
+      imgHeader.example = { header_handle: [editorExistingHeaderHandle] };
+    }
+    components.push(imgHeader);
   } else if (headerType !== "NONE") {
     components.push({
       type: "HEADER",
-      format: headerType, // 'IMAGE' | 'VIDEO' | 'DOCUMENT'
+      format: headerType, // 'VIDEO' | 'DOCUMENT'
     });
   }
 
@@ -843,11 +985,17 @@ async function submitTemplate(api) {
   if (editorButtons.length > 0) {
     const formattedButtons = editorButtons.map((b) => {
       if (b.type === "URL") {
-        return {
+        const cleanUrl = String(b.value || "").trim() || "https://exemplo.com";
+        const btnObj = {
           type: "URL",
           text: b.text || "Visitar Site",
-          url: b.value || "https://exemplo.com",
+          url: cleanUrl,
         };
+        if (/\{\{1\}\}/.test(cleanUrl) && b.exampleSuffix && String(b.exampleSuffix).trim()) {
+          const ex = String(b.exampleSuffix).trim();
+          btnObj.example = [/^https?:\/\//i.test(ex) ? ex : cleanUrl.replace("{{1}}", ex)];
+        }
+        return btnObj;
       } else if (b.type === "PHONE_NUMBER") {
         return {
           type: "PHONE_NUMBER",
@@ -867,6 +1015,11 @@ async function submitTemplate(api) {
       buttons: formattedButtons,
     });
   }
+
+  const headerImagePayload =
+    headerType === "IMAGE" && editorHeaderImage
+      ? { base64: editorHeaderImage.base64, fileName: editorHeaderImage.fileName }
+      : null;
 
   // 3. Envio à API
   const submitBtnTop = $("#btn-submit-template-top");
@@ -893,11 +1046,13 @@ async function submitTemplate(api) {
         category,
         language,
         components,
+        headerImagePayload,
       });
     } else {
       res = await api.updateTemplate(editingTemplateId, {
         category,
         components,
+        headerImagePayload,
       });
     }
 
@@ -1074,22 +1229,134 @@ export function initTemplates(api) {
     });
   }
 
-  // 9. Alternância do tipo de cabeçalho
+  // 9. Alternância do tipo de cabeçalho + Preset de Grupo + Upload de Imagem / Busca de Grupo
   const headerTypeSelect = $("#editor-tmpl-header-type");
   const headerTextGroup = $("#editor-tmpl-header-text-group");
+  const headerImageGroup = $("#editor-tmpl-header-image-group");
   const headerTextInput = $("#editor-tmpl-header-text");
+
+  $("#btn-preset-group-invite")?.addEventListener("click", applyGroupInvitePreset);
+
   if (headerTypeSelect) {
     headerTypeSelect.addEventListener("change", () => {
-      if (headerTypeSelect.value === "TEXT") {
-        if (headerTextGroup) headerTextGroup.style.display = "block";
-      } else {
-        if (headerTextGroup) headerTextGroup.style.display = "none";
+      if (headerTextGroup) {
+        headerTextGroup.style.display = headerTypeSelect.value === "TEXT" ? "block" : "none";
+      }
+      if (headerImageGroup) {
+        headerImageGroup.style.display = headerTypeSelect.value === "IMAGE" ? "block" : "none";
       }
       renderLiveEditorPreview();
     });
   }
   if (headerTextInput) {
     headerTextInput.addEventListener("input", renderLiveEditorPreview);
+  }
+
+  // Seleção manual de arquivo de imagem (JPG/PNG até 5 MB)
+  const headerImgFileInput = $("#editor-tmpl-header-image-file");
+  $("#btn-editor-pick-header-image")?.addEventListener("click", () => headerImgFileInput?.click());
+  $("#btn-editor-clear-header-image")?.addEventListener("click", () => {
+    editorHeaderImage = null;
+    if (headerImgFileInput) headerImgFileInput.value = "";
+    updateEditorHeaderImageUI();
+    renderLiveEditorPreview();
+  });
+
+  if (headerImgFileInput) {
+    headerImgFileInput.addEventListener("change", (e) => {
+      const file = e.target?.files?.[0];
+      if (!file) return;
+      if (!["image/jpeg", "image/png"].includes(file.type)) {
+        customAlert("Formato inválido. Selecione uma imagem JPG ou PNG.", "Imagem Inválida");
+        headerImgFileInput.value = "";
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        customAlert("A imagem excede o limite de 5 MB permitido pela Meta.", "Arquivo Muito Grande");
+        headerImgFileInput.value = "";
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = String(reader.result || "");
+        const base64 = dataUrl.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/i, "");
+        editorHeaderImage = {
+          base64,
+          dataUrl,
+          fileName: file.name,
+          mimeType: file.type,
+        };
+        updateEditorHeaderImageUI();
+        renderLiveEditorPreview();
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  // Busca automática da foto e nome de um Grupo WhatsApp (chat.whatsapp.com/...)
+  const btnEditorFetchGroup = $("#btn-editor-fetch-group");
+  if (btnEditorFetchGroup) {
+    btnEditorFetchGroup.addEventListener("click", async () => {
+      const linkVal = $("#editor-tmpl-group-link-input")?.value?.trim();
+      const statusEl = $("#editor-tmpl-group-fetch-status");
+      if (!linkVal) {
+        await customAlert("Cole o link do grupo do WhatsApp (ex: https://chat.whatsapp.com/...).", "Link Necessário");
+        return;
+      }
+      if (typeof api.inspectWhatsAppGroupLink !== "function") return;
+
+      btnEditorFetchGroup.disabled = true;
+      btnEditorFetchGroup.textContent = "⏳ Carregando...";
+      if (statusEl) {
+        statusEl.textContent = "Consultando foto e dados oficiais do grupo...";
+        statusEl.style.color = "";
+      }
+
+      try {
+        const info = await api.inspectWhatsAppGroupLink(linkVal);
+        if (info && info.success) {
+          if (info.imageBase64 && info.imageDataUrl) {
+            editorHeaderImage = {
+              base64: info.imageBase64,
+              dataUrl: info.imageDataUrl,
+              fileName: info.imageFileName || "grupo_whatsapp.jpg",
+              mimeType: info.imageMimeType || "image/jpeg",
+            };
+          }
+
+          // Atualiza o exemplo do botão URL se houver botão URL dinâmico
+          const urlBtn = editorButtons.find((b) => b.type === "URL");
+          if (urlBtn) {
+            if (/\{\{1\}\}/.test(urlBtn.value || "")) {
+              urlBtn.exampleSuffix = info.cleanUrl || `https://chat.whatsapp.com/${info.inviteCode}`;
+            } else if (!urlBtn.value) {
+              urlBtn.value = info.cleanUrl;
+            }
+            renderEditorButtons();
+          }
+
+          if (statusEl) {
+            statusEl.textContent = `✅ Grupo carregado: "${info.title || "Grupo WhatsApp"}"${info.imageDataUrl ? " (foto aplicada ao cabeçalho)" : " (sem foto pública — escolha uma imagem manualmente)"}`;
+            statusEl.style.color = "var(--primary)";
+          }
+          updateEditorHeaderImageUI();
+          renderLiveEditorPreview();
+        } else {
+          if (statusEl) {
+            statusEl.textContent = `⚠️ ${info?.error || "Não foi possível carregar o grupo."}`;
+            statusEl.style.color = "var(--status-yellow)";
+          }
+        }
+      } catch (err) {
+        if (statusEl) {
+          statusEl.textContent = `❌ Erro: ${err.message}`;
+          statusEl.style.color = "var(--status-red)";
+        }
+      } finally {
+        btnEditorFetchGroup.disabled = false;
+        btnEditorFetchGroup.textContent = "🔍 Carregar Grupo";
+      }
+    });
   }
 
   // 10. Atualização ao vivo do corpo e contador

@@ -7,6 +7,8 @@ import {
   getCurrentRecipients,
   getBroadcastIntervalSelector,
   setBroadcastIsActive,
+  getCampaignHeaderMedia,
+  getCampaignButtonParams,
 } from "./broadcastState.js";
 import { loadBroadcastRecipients } from "./broadcastRecipients.js";
 import { loadBroadcastHistory } from "./broadcastHistory.js";
@@ -79,6 +81,44 @@ export function setupDispatchExecutionHandlers(api, getLoadedTemplates) {
       const selectedTmpl = templates.find((t) => t.name === templateName);
       const languageCode = selectedTmpl?.language || "pt_BR";
 
+      // Valida mídia de cabeçalho obrigatória (HEADER: IMAGE)
+      const headerFormat = String(selectedTmpl?.components?.header?.format || "NONE").toUpperCase();
+      const rawHeaderMedia = getCampaignHeaderMedia();
+      const headerMediaPayload =
+        rawHeaderMedia && (rawHeaderMedia.base64 || rawHeaderMedia.link || rawHeaderMedia.id)
+          ? {
+              type: rawHeaderMedia.type || "image",
+              base64: rawHeaderMedia.base64 || undefined,
+              fileName: rawHeaderMedia.fileName || undefined,
+              link: rawHeaderMedia.link || undefined,
+              id: rawHeaderMedia.id || undefined,
+            }
+          : null;
+
+      if (headerFormat === "IMAGE" && !headerMediaPayload) {
+        await customAlert(
+          'Este template possui cabeçalho de Imagem. Volte na sub-aba "Template & Preview" e carregue a foto do grupo ou escolha um banner JPG/PNG antes de disparar.'
+        );
+        return;
+      }
+
+      // Valida botões URL dinâmicos ({{1}})
+      const tmplButtons = Array.isArray(selectedTmpl?.components?.buttons)
+        ? selectedTmpl.components.buttons
+        : [];
+      const dynamicUrlBtns = tmplButtons.filter(
+        (b) => String(b?.type || "").toUpperCase() === "URL" && /\{\{1\}\}/.test(String(b?.url || ""))
+      );
+      const buttonParams = getCampaignButtonParams();
+      const hasAnyButtonParam = Object.values(buttonParams).some((v) => String(v || "").trim().length > 0);
+
+      if (dynamicUrlBtns.length > 0 && !hasAnyButtonParam) {
+        await customAlert(
+          'Este template possui botão com link dinâmico ({{1}}). Volte na sub-aba "Template & Preview" e cole o link do grupo ou o parâmetro do botão antes de iniciar.'
+        );
+        return;
+      }
+
       const broadcastIntervalSelector = getBroadcastIntervalSelector();
       const intervalSettings = broadcastIntervalSelector ? broadcastIntervalSelector.getValue() : null;
 
@@ -95,6 +135,8 @@ export function setupDispatchExecutionHandlers(api, getLoadedTemplates) {
           templateName,
           languageCode,
           dispatchInterval: intervalSettings,
+          headerMedia: headerMediaPayload,
+          buttonParams: hasAnyButtonParam ? buttonParams : null,
         });
       } catch (err) {
         setDispatchActiveUI(false);

@@ -169,6 +169,17 @@
     <div class="templates-workspace">
       <!-- Coluna da Esquerda: Formulário de Configuração -->
       <div class="editor-form-col">
+        <!-- Atalho Rápido: Modelo Convite de Grupo WhatsApp -->
+        <div class="editor-preset-banner">
+          <div class="editor-preset-info">
+            <strong>👥 Vai divulgar um Grupo do WhatsApp no Disparador?</strong>
+            <span>Use um cabeçalho com imagem (foto do grupo ou banner do evento) + botão oficial <em>"Entrar no grupo"</em> — funciona em disparos em massa fora da janela de 24h.</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-preset-group-invite">
+            ✨ Usar Modelo de Grupo
+          </button>
+        </div>
+
         <!-- 1. Informações Básicas -->
         <div class="editor-form-card">
           <div class="editor-card-header">
@@ -225,6 +236,41 @@
           <div class="form-group" id="editor-tmpl-header-text-group" style="display: none;">
             <label for="editor-tmpl-header-text">Texto do Cabeçalho: (máx. 60 caracteres)</label>
             <input type="text" id="editor-tmpl-header-text" class="form-control" placeholder="ex: Pedido Confirmado" maxlength="60">
+          </div>
+
+          <div id="editor-tmpl-header-image-group" class="editor-header-media-box" style="display: none;">
+            <div class="form-group" style="margin-bottom: 10px;">
+              <label for="editor-tmpl-group-link-input">🔗 Puxar Foto e Dados de um Grupo WhatsApp (Opcional):</label>
+              <div class="editor-inline-action-row">
+                <input
+                  type="text"
+                  id="editor-tmpl-group-link-input"
+                  class="form-control"
+                  placeholder="Cole https://chat.whatsapp.com/..."
+                >
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-editor-fetch-group">
+                  🔍 Carregar Grupo
+                </button>
+              </div>
+              <span id="editor-tmpl-group-fetch-status" class="editor-media-hint">
+                Busca automaticamente a foto oficial do grupo e preenche o exemplo do botão URL.
+              </span>
+            </div>
+
+            <div class="editor-image-picker-row">
+              <input type="file" id="editor-tmpl-header-image-file" accept="image/jpeg,image/png" style="display: none;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-editor-pick-header-image">
+                📁 Escolher Imagem / Banner (JPG ou PNG)
+              </button>
+              <button type="button" class="btn btn-danger btn-sm" id="btn-editor-clear-header-image" style="display: none;">
+                🗑️ Remover
+              </button>
+              <span id="editor-tmpl-header-image-name" class="editor-media-filename">Nenhuma imagem selecionada (obrigatória para aprovação na Meta)</span>
+            </div>
+
+            <div id="editor-tmpl-header-image-preview-wrap" class="editor-image-preview-wrap" style="display: none;">
+              <img id="editor-tmpl-header-image-preview" alt="Prévia da imagem do cabeçalho">
+            </div>
           </div>
         </div>
 

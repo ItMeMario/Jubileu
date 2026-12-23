@@ -3,7 +3,7 @@
 
 const EventEmitter = require("events");
 const { metaApiClient, normalizePhoneNumber } = require("../client/metaApiClient");
-const { metaTemplateService } = require("./metaTemplateService");
+const { metaTemplateService, decodeImagePayload } = require("./metaTemplateService");
 const { broadcastRecipientsService } = require("./broadcastRecipientsService");
 const { aplicarTransformacoes } = require("./numberTransformer");
 const { rateLimiterService } = require("./rateLimiterService");
@@ -81,6 +81,8 @@ class MetaBroadcastService extends EventEmitter {
    * @param {Array<object>} [params.recipients] - Lista opcional de destinatários (se vazio, busca os pendentes do serviço)
    * @param {number|object} [params.dispatchInterval] - Cadência de envio configurada
    * @param {number} [params.delayBetweenMessagesMs] - Alias legado para delay fixo em ms
+   * @param {object|null} [params.headerMedia] - Mídia de cabeçalho da campanha ({ type, id?, link?, base64?, fileName? })
+   * @param {string|Array<string>|Record<string, string>|null} [params.buttonParams] - Parâmetros dinâmicos de botões URL (ex: link de grupo)
    */
   async startBroadcast({
     campaignId = `campaign_${Date.now()}`,
@@ -89,6 +91,8 @@ class MetaBroadcastService extends EventEmitter {
     recipients = null,
     dispatchInterval = null,
     delayBetweenMessagesMs = null,
+    headerMedia = null,
+    buttonParams = null,
   }) {
     if (this.isRunning) {
       throw new Error("Uma campanha de disparo já está em execução.");
@@ -110,6 +114,68 @@ class MetaBroadcastService extends EventEmitter {
 
     if (!Array.isArray(targetList) || targetList.length === 0) {
       throw new Error("Nenhum destinatário pendente encontrado para disparo.");
+    }
+
+    // Busca o template normalizado para validar estrutura (cabeçalho de mídia e botões dinâmicos)
+    const template = metaTemplateService.getTemplateByName(templateName, languageCode);
+
+    // 2. Validação e upload único (1x por campanha) de mídia de cabeçalho (ex: foto do grupo ou banner)
+    let resolvedCampaignHeaderMedia = null;
+    if (headerMedia && typeof headerMedia === "object") {
+      if (headerMedia.id) {
+        resolvedCampaignHeaderMedia = {
+          type: (headerMedia.type || template?.headerMediaType || "image").toLowerCase(),
+          id: String(headerMedia.id).trim(),
+        };
+      } else if (headerMedia.base64 || headerMedia.dataUrl || headerMedia.buffer) {
+        const decoded = decodeImagePayload(headerMedia);
+        if (!decoded) {
+          throw new Error("Imagem de cabeçalho da campanha inválida. Selecione um arquivo JPG ou PNG válido.");
+        }
+        const uploadRes = await metaApiClient.uploadWhatsAppMedia(decoded);
+        if (!uploadRes || !uploadRes.success || !uploadRes.mediaId) {
+          throw new Error(
+            uploadRes?.error || "Falha ao enviar a imagem do cabeçalho da campanha para a Meta Media API."
+          );
+        }
+        resolvedCampaignHeaderMedia = {
+          type: (headerMedia.type || template?.headerMediaType || "image").toLowerCase(),
+          id: uploadRes.mediaId,
+        };
+      } else if (headerMedia.link && /^https?:\/\//i.test(String(headerMedia.link).trim())) {
+        resolvedCampaignHeaderMedia = {
+          type: (headerMedia.type || template?.headerMediaType || "image").toLowerCase(),
+          link: String(headerMedia.link).trim(),
+        };
+      }
+    }
+
+    if (
+      template?.requiresHeaderMedia &&
+      !resolvedCampaignHeaderMedia &&
+      !targetList.some((item) => item?.headerMedia?.id || item?.headerMedia?.link)
+    ) {
+      throw new Error(
+        `O template "${templateName}" exige uma mídia (${template.headerMediaType || "imagem"}) no cabeçalho. Configure a imagem na sub-aba "Template & Preview" antes de iniciar.`
+      );
+    }
+
+    const dynamicUrlButtons = Array.isArray(template?.dynamicUrlButtons) ? template.dynamicUrlButtons : [];
+    const hasCampaignButtonParams =
+      (typeof buttonParams === "string" && buttonParams.trim().length > 0) ||
+      (Array.isArray(buttonParams) && buttonParams.some((v) => String(v || "").trim().length > 0)) ||
+      (buttonParams &&
+        typeof buttonParams === "object" &&
+        Object.values(buttonParams).some((v) => String(v || "").trim().length > 0));
+
+    if (
+      dynamicUrlButtons.length > 0 &&
+      !hasCampaignButtonParams &&
+      !targetList.some((item) => item?.buttonParams || item?.groupLink)
+    ) {
+      throw new Error(
+        `O template "${templateName}" possui botão com link dinâmico ({{1}}). Informe o link do grupo ou parâmetro do botão na sub-aba "Template & Preview" antes de iniciar.`
+      );
     }
 
     // Configura a cadência de envio
@@ -134,8 +200,15 @@ class MetaBroadcastService extends EventEmitter {
 
     this.emit("broadcast:started", this.getStats());
 
-    // Busca o template normalizado para validar estrutura
-    const template = metaTemplateService.getTemplateByName(templateName, languageCode);
+    if (resolvedCampaignHeaderMedia?.id) {
+      this.emit("broadcast:log", {
+        timestamp: Date.now(),
+        phone: "-",
+        name: "Sistema",
+        status: "info",
+        message: `🖼️ Imagem do cabeçalho carregada na Meta Media API [Media ID: ${resolvedCampaignHeaderMedia.id}]. Reutilizando para todos os contatos.`,
+      });
+    }
 
     for (let i = 0; i < targetList.length; i++) {
       if (this.shouldStop) {
@@ -183,10 +256,16 @@ class MetaBroadcastService extends EventEmitter {
           });
         }
 
-        // Monta os componentes com as variáveis do destinatário
+        // Monta os componentes com as variáveis do destinatário, mídia de cabeçalho e botões URL dinâmicos
         const variables = item.variables || item.variaveis || [item.name || item.nome || ""];
-        const headerMedia = item.headerMedia || null;
-        const components = metaTemplateService.buildTemplateComponents(template, variables, headerMedia);
+        const effectiveHeaderMedia = item.headerMedia || resolvedCampaignHeaderMedia || null;
+        const effectiveButtonParams = item.buttonParams || item.groupLink || buttonParams || null;
+        const components = metaTemplateService.buildTemplateComponents(
+          template,
+          variables,
+          effectiveHeaderMedia,
+          effectiveButtonParams
+        );
 
         const response = await metaApiClient.sendTemplateMessage(
           cleanPhone,

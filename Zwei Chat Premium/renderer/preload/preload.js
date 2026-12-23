@@ -53,6 +53,7 @@ contextBridge.exposeInMainWorld("zweiPremiumApi", {
   deleteTemplate: (templateName, templateId) =>
     ipcRenderer.invoke("templates:delete", { templateName, templateId }),
   refreshTemplateStatus: (templateId) => ipcRenderer.invoke("templates:refresh-status", templateId),
+  inspectWhatsAppGroupLink: (groupUrl) => ipcRenderer.invoke("templates:inspect-group-link", groupUrl),
   renderTemplatePreview: (templateName, values) =>
     ipcRenderer.invoke("templates:render-preview", { templateName, values }),
 

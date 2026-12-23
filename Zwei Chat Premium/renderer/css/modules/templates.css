@@ -393,3 +393,118 @@
   color: #9ca3af;
   border: 1px solid rgba(107, 114, 128, 0.3);
 }
+
+/* ========================================================
+   6. PRESET CONVITE DE GRUPO, MÍDIA DE CABEÇALHO E BOTÃO URL
+   ======================================================== */
+.editor-preset-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  background: linear-gradient(135deg, rgba(37, 211, 102, 0.12), rgba(59, 130, 246, 0.08));
+  border: 1px solid rgba(37, 211, 102, 0.32);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  margin-bottom: 16px;
+}
+
+.editor-preset-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.editor-preset-info strong {
+  font-size: 13px;
+  color: var(--text-main);
+}
+
+.editor-preset-info span {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.editor-header-media-box {
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  margin-top: 8px;
+}
+
+.editor-inline-action-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.editor-inline-action-row input {
+  flex: 1;
+}
+
+.editor-media-hint {
+  display: block;
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-top: 5px;
+}
+
+.editor-image-picker-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.editor-media-filename {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.editor-image-preview-wrap {
+  margin-top: 10px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  max-width: 240px;
+  background: rgba(0, 0, 0, 0.3);
+}
+
+.editor-image-preview-wrap img {
+  display: block;
+  width: 100%;
+  max-height: 150px;
+  object-fit: cover;
+}
+
+.editor-button-item-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.editor-button-main-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+}
+
+.editor-button-url-helper {
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+}
+
+.editor-url-mode-badge {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.editor-url-mode-badge.is-dynamic {
+  color: var(--primary);
+  font-weight: 500;
+}

@@ -661,7 +661,50 @@ function normalizeTemplateText(text, { allowNewlines = true } = {}) {
 }
 
 /**
- * Retorna uma cópia dos componentes com os textos normalizados para a Meta
+ * Constrói um corpo multipart/form-data binário (zero dependências externas) para upload na Media API da Meta.
+ * @param {Record<string, string>} fields
+ * @param {{ name: string, fileName: string, mimeType: string, buffer: Buffer }} fileField
+ * @returns {{ body: Buffer, contentType: string }}
+ */
+function buildMultipartPayload(fields = {}, fileField = null) {
+  const boundary = `----ZweiChatBoundary${Date.now().toString(16)}${Math.random().toString(16).slice(2, 10)}`;
+  const chunks = [];
+
+  for (const [key, value] of Object.entries(fields || {})) {
+    if (value === undefined || value === null) continue;
+    const safeKey = String(key).replace(/[\r\n"]/g, "");
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${safeKey}"\r\n\r\n${String(value)}\r\n`,
+        "utf8"
+      )
+    );
+  }
+
+  if (fileField && Buffer.isBuffer(fileField.buffer)) {
+    const safeName = String(fileField.name || "file").replace(/[\r\n"]/g, "");
+    const safeFileName = String(fileField.fileName || "image.jpg").replace(/[\r\n"]/g, "");
+    const safeMime = String(fileField.mimeType || "application/octet-stream").replace(/[\r\n]/g, "");
+    chunks.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"; filename="${safeFileName}"\r\nContent-Type: ${safeMime}\r\n\r\n`,
+        "utf8"
+      )
+    );
+    chunks.push(fileField.buffer);
+    chunks.push(Buffer.from("\r\n", "utf8"));
+  }
+
+  chunks.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+
+  return {
+    body: Buffer.concat(chunks),
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
+}
+
+/**
+ * Retorna uma cópia dos componentes com os textos e botões normalizados para a Meta
  * @param {Array<object>} components
  * @returns {Array<object>}
  */
@@ -669,33 +712,116 @@ function sanitizeTemplateComponents(components) {
   if (!Array.isArray(components)) return components;
 
   return components.map((comp) => {
-    if (!comp || typeof comp.text !== "string") return comp;
+    if (!comp || typeof comp !== "object") return comp;
     const type = String(comp.type || "").toUpperCase();
 
-    if (type === "BODY") {
+    if (type === "BODY" && typeof comp.text === "string") {
       const text = normalizeTemplateText(comp.text, { allowNewlines: true });
       const varCount = new Set(text.match(/\{\{\d+\}\}/g) || []).size;
-      const next = { ...comp, text };
+      const next = { ...comp, type: "BODY", text };
       // A Meta exige valores de exemplo quando o corpo possui variáveis {{n}}
       if (varCount > 0 && !comp.example) {
         next.example = { body_text: [Array.from({ length: varCount }, (_, i) => `exemplo${i + 1}`)] };
       }
       return next;
     }
-    if (type === "HEADER" || type === "FOOTER") {
-      const text = normalizeTemplateText(comp.text, { allowNewlines: false });
-      const next = { ...comp, text };
-      if (type === "HEADER" && /\{\{1\}\}/.test(text) && !comp.example) {
-        next.example = { header_text: ["exemplo"] };
+
+    if (type === "HEADER") {
+      const format = String(comp.format || (typeof comp.text === "string" ? "TEXT" : "")).toUpperCase();
+      if (format === "TEXT" && typeof comp.text === "string") {
+        const text = normalizeTemplateText(comp.text, { allowNewlines: false });
+        const next = { ...comp, type: "HEADER", format: "TEXT", text };
+        if (/\{\{1\}\}/.test(text) && !comp.example) {
+          next.example = { header_text: ["exemplo"] };
+        }
+        return next;
       }
-      return next;
+      if (["IMAGE", "VIDEO", "DOCUMENT"].includes(format)) {
+        const next = { type: "HEADER", format };
+        if (
+          comp.example &&
+          Array.isArray(comp.example.header_handle) &&
+          comp.example.header_handle.length > 0
+        ) {
+          next.example = {
+            header_handle: comp.example.header_handle
+              .map((h) => String(h || "").trim())
+              .filter(Boolean),
+          };
+        }
+        return next;
+      }
+      return comp;
     }
+
+    if (type === "FOOTER" && typeof comp.text === "string") {
+      const text = normalizeTemplateText(comp.text, { allowNewlines: false });
+      return { ...comp, type: "FOOTER", text };
+    }
+
+    if (type === "BUTTONS" && Array.isArray(comp.buttons)) {
+      const sanitizedButtons = comp.buttons.map((btn) => {
+        if (!btn || typeof btn !== "object") return btn;
+        const btnType = String(btn.type || "QUICK_REPLY").trim().toUpperCase();
+        const btnText = normalizeTemplateText(btn.text || btn.title || "", { allowNewlines: false }).slice(0, 25);
+
+        if (btnType === "URL") {
+          const normalizedUrl = ensureUrlProtocol(String(btn.url || "").trim());
+          const isDynamic = /\{\{1\}\}/.test(normalizedUrl);
+          const cleanBtn = {
+            type: "URL",
+            text: btnText || "Acessar Link",
+            url: normalizedUrl,
+          };
+
+          if (isDynamic) {
+            let exampleList = [];
+            if (Array.isArray(btn.example) && btn.example.length > 0 && String(btn.example[0]).trim()) {
+              exampleList = [String(btn.example[0]).trim()];
+            } else {
+              const rawSuffix = String(btn.exampleSuffix || "").trim();
+              const defaultSuffix = /chat\.whatsapp\.com/i.test(normalizedUrl)
+                ? "Htnzdt4oF4hFrGzpBD3xqS"
+                : "exemplo";
+              const chosenSuffix = rawSuffix || defaultSuffix;
+              exampleList = [
+                /^https?:\/\//i.test(chosenSuffix)
+                  ? chosenSuffix
+                  : normalizedUrl.replace("{{1}}", chosenSuffix),
+              ];
+            }
+            cleanBtn.example = exampleList;
+          }
+
+          return cleanBtn;
+        }
+
+        if (btnType === "PHONE_NUMBER") {
+          return {
+            type: "PHONE_NUMBER",
+            text: btnText || "Ligar Agora",
+            phone_number: String(btn.phone_number || "").trim(),
+          };
+        }
+
+        return {
+          type: "QUICK_REPLY",
+          text: btnText || "Opção",
+        };
+      });
+
+      return {
+        type: "BUTTONS",
+        buttons: sanitizedButtons,
+      };
+    }
+
     return comp;
   });
 }
 
 /**
- * Valida as regras de conteúdo dos componentes (cabeçalho, corpo, rodapé)
+ * Valida as regras de conteúdo dos componentes (cabeçalho, corpo, rodapé, botões)
  * @param {Array<object>} components
  * @returns {{ valid: boolean, error?: string }}
  */
@@ -704,18 +830,31 @@ function validateTemplateComponents(components) {
   const header = find("HEADER");
   const body = find("BODY");
   const footer = find("FOOTER");
+  const buttonsComp = find("BUTTONS");
 
-  if (header && String(header.format || "").toUpperCase() === "TEXT") {
-    const headerText = String(header.text || "");
-    if (headerText.length > 60) {
-      return { valid: false, error: "O cabeçalho (Header) não pode exceder 60 caracteres." };
-    }
-    if (/[*_~`]/.test(headerText) || /\p{Extended_Pictographic}/u.test(headerText)) {
-      return {
-        valid: false,
-        error:
-          "A Meta não permite emojis nem formatação (*negrito*, _itálico_, ~tachado~) no CABEÇALHO. Use a formatação apenas no Corpo da mensagem.",
-      };
+  if (header) {
+    const headerFormat = String(header.format || "").toUpperCase();
+    if (headerFormat === "TEXT") {
+      const headerText = String(header.text || "");
+      if (headerText.length > 60) {
+        return { valid: false, error: "O cabeçalho (Header) não pode exceder 60 caracteres." };
+      }
+      if (/[*_~`]/.test(headerText) || /\p{Extended_Pictographic}/u.test(headerText)) {
+        return {
+          valid: false,
+          error:
+            "A Meta não permite emojis nem formatação (*negrito*, _itálico_, ~tachado~) no CABEÇALHO. Use a formatação apenas no Corpo da mensagem.",
+        };
+      }
+    } else if (headerFormat === "IMAGE") {
+      const handles = header.example?.header_handle;
+      if (!Array.isArray(handles) || !handles[0] || !String(handles[0]).trim()) {
+        return {
+          valid: false,
+          error:
+            "Cabeçalhos com Imagem exigem uma imagem de exemplo para aprovação da Meta. Selecione um arquivo (JPG/PNG) ou puxe a foto de um grupo WhatsApp.",
+        };
+      }
     }
   }
 
@@ -731,6 +870,46 @@ function validateTemplateComponents(components) {
 
   if (footer && String(footer.text || "").length > 60) {
     return { valid: false, error: "O rodapé (Footer) não pode exceder 60 caracteres." };
+  }
+
+  if (buttonsComp && Array.isArray(buttonsComp.buttons)) {
+    for (let i = 0; i < buttonsComp.buttons.length; i++) {
+      const btn = buttonsComp.buttons[i];
+      if (!btn || typeof btn !== "object") continue;
+      const btnType = String(btn.type || "").toUpperCase();
+      const btnText = String(btn.text || "").trim();
+
+      if (!btnText) {
+        return { valid: false, error: `O texto do botão #${i + 1} é obrigatório.` };
+      }
+      if (btnText.length > 25) {
+        return { valid: false, error: `O texto do botão "${btnText}" excede o limite de 25 caracteres da Meta.` };
+      }
+
+      if (btnType === "URL") {
+        const urlStr = String(btn.url || "").trim();
+        if (!/^https?:\/\/.+/i.test(urlStr)) {
+          return {
+            valid: false,
+            error: `A URL do botão "${btnText}" deve começar com http:// ou https:// (ex: https://chat.whatsapp.com/{{1}}).`,
+          };
+        }
+
+        const varMatches = urlStr.match(/\{\{\d+\}\}/g) || [];
+        if (varMatches.length > 1 || (varMatches.length === 1 && varMatches[0] !== "{{1}}")) {
+          return {
+            valid: false,
+            error: `A Meta permite apenas uma variável {{1}} no final da URL do botão "${btnText}".`,
+          };
+        }
+        if (varMatches.length === 1 && !urlStr.endsWith("{{1}}")) {
+          return {
+            valid: false,
+            error: `Na Meta Cloud API, a variável {{1}} do botão URL "${btnText}" deve ficar no final do endereço (ex: https://chat.whatsapp.com/{{1}}).`,
+          };
+        }
+      }
+    }
   }
 
   return { valid: true };
@@ -1766,6 +1945,141 @@ class MetaApiClient {
     };
   }
 
+  /**
+   * Faz upload de imagem de exemplo via Resumable Upload API para uso em HEADER de Message Template (`example.header_handle`)
+   * @param {{ buffer: Buffer|Uint8Array, fileName?: string }} params
+   * @param {object} [options={}]
+   * @returns {Promise<{ success: boolean, handle?: string, mimeType?: string, fileLength?: number, error?: string }>}
+   */
+  async uploadTemplateHeaderHandle({ buffer, fileName = "template_header.jpg" } = {}, options = {}) {
+    return this.uploadProfilePictureHandle({ buffer, fileName }, options);
+  }
+
+  /**
+   * Faz upload de mídia (imagem JPEG/PNG) para a WhatsApp Media API (`POST /{phoneNumberId}/media`)
+   * retornando um `mediaId` oficial da Meta (válido por 30 dias) para uso em envios de Templates e Broadcasts.
+   * @param {{ buffer: Buffer|Uint8Array, fileName?: string, mimeType?: string }} params
+   * @param {number} [_retryCount=0]
+   * @returns {Promise<{ success: boolean, mediaId?: string, mimeType?: string, fileLength?: number, error?: string, code?: number|null }>}
+   */
+  async uploadWhatsAppMedia({ buffer, fileName = "campaign_header.jpg", mimeType = null } = {}, _retryCount = 0) {
+    const validation = this.config.validateCredentials();
+    if (!validation.isValid) {
+      return {
+        success: false,
+        error: `Configurações ausentes: ${validation.missing.join(", ")}`,
+      };
+    }
+
+    const buf = Buffer.isBuffer(buffer)
+      ? buffer
+      : buffer instanceof Uint8Array
+        ? Buffer.from(buffer)
+        : null;
+
+    if (!buf || buf.length === 0) {
+      return { success: false, error: "Nenhuma imagem válida foi fornecida para upload." };
+    }
+
+    if (buf.length > BUSINESS_PROFILE_LIMITS.PHOTO_MAX_BYTES) {
+      return {
+        success: false,
+        error: "A imagem excede o limite máximo de 5 MB permitido pela Meta WhatsApp Media API.",
+      };
+    }
+
+    const detectedMime = detectImageMimeFromBuffer(buf) || (["image/jpeg", "image/png"].includes(mimeType) ? mimeType : null);
+    if (!detectedMime) {
+      return {
+        success: false,
+        error: "Formato de imagem inválido. Utilize uma imagem JPEG (.jpg/.jpeg) ou PNG (.png) válida.",
+      };
+    }
+
+    const ext = detectedMime === "image/png" ? "png" : "jpg";
+    const baseName =
+      String(fileName || "campaign_header")
+        .replace(/\.[^.]+$/, "")
+        .replace(/[^a-zA-Z0-9_-]/g, "_")
+        .slice(0, 40) || "campaign_header";
+    const safeFileName = `${baseName}.${ext}`;
+
+    const config = this.config.getConfig();
+    const url = `${this.config.getApiBaseUrl()}/${encodeURIComponent(config.phoneNumberId)}/media`;
+    const multipart = buildMultipartPayload(
+      {
+        messaging_product: "whatsapp",
+        type: detectedMime,
+      },
+      {
+        name: "file",
+        fileName: safeFileName,
+        mimeType: detectedMime,
+        buffer: buf,
+      }
+    );
+
+    try {
+      const response = await axios({
+        method: "POST",
+        url,
+        data: multipart.body,
+        headers: {
+          Authorization: `Bearer ${config.accessToken}`,
+          "Content-Type": multipart.contentType,
+          "Content-Length": String(multipart.body.length),
+        },
+        maxBodyLength: BUSINESS_PROFILE_LIMITS.PHOTO_MAX_BYTES + 65536,
+        maxContentLength: BUSINESS_PROFILE_LIMITS.PHOTO_MAX_BYTES + 65536,
+        timeout: 60000,
+      });
+
+      rateLimiterService.resetBackoff();
+
+      const mediaId = response.data?.id ? String(response.data.id).trim() : "";
+      if (!mediaId) {
+        return {
+          success: false,
+          error: "Upload concluído, porém a Meta não retornou o Media ID da imagem.",
+        };
+      }
+
+      return {
+        success: true,
+        mediaId,
+        mimeType: detectedMime,
+        fileLength: buf.length,
+        data: response.data,
+      };
+    } catch (error) {
+      const metaError = error.response?.data?.error || {};
+      const errorCode = metaError.code;
+      const httpStatus = error.response?.status || 500;
+
+      if (errorCode === 130429 && _retryCount < 3) {
+        const backoff = rateLimiterService.handleRateLimitHit();
+        if (backoff.shouldRetry) {
+          await new Promise((resolve) => setTimeout(resolve, backoff.delayMs));
+          return this.uploadWhatsAppMedia({ buffer: buf, fileName: safeFileName, mimeType: detectedMime }, _retryCount + 1);
+        }
+      }
+
+      if (this._isTransientMetaError(metaError, httpStatus) && _retryCount < 2) {
+        await new Promise((resolve) => setTimeout(resolve, (_retryCount + 1) * 1000));
+        return this.uploadWhatsAppMedia({ buffer: buf, fileName: safeFileName, mimeType: detectedMime }, _retryCount + 1);
+      }
+
+      return {
+        success: false,
+        error: parseMetaErrorMessage(error.response),
+        raw: error.response?.data || error.message,
+        status: httpStatus,
+        code: errorCode || null,
+        subcode: metaError.error_subcode || null,
+      };
+    }
+  }
+
   // =========================================================================
   // REGISTRO DE TELEFONE NA CLOUD API, GESTÃO MULTI-NÚMERO, OTP & PIN 2FA
   // =========================================================================
@@ -2070,8 +2384,10 @@ module.exports = {
   extractPaymentHealth,
   validateTwoStepPin,
   validateTemplateDefinition,
+  validateTemplateComponents,
   normalizeTemplateText,
   sanitizeTemplateComponents,
+  buildMultipartPayload,
   BUSINESS_PROFILE_LIMITS,
   BUSINESS_PROFILE_FIELDS,
   VALID_BUSINESS_VERTICALS,

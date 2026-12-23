@@ -57,6 +57,20 @@ export function formatWhatsAppText(text) {
 }
 
 /**
+ * Valida se a origem de imagem para prévia no simulador é segura (data:image/* base64 ou https://)
+ * @param {string} src
+ * @returns {boolean}
+ */
+function isSafePreviewImageSrc(src) {
+  if (!src || typeof src !== "string") return false;
+  const trimmed = src.trim();
+  return (
+    /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed) ||
+    /^https:\/\/[^\s<>"']+$/i.test(trimmed)
+  );
+}
+
+/**
  * Renderiza o balão de mensagem do WhatsApp nos elementos do DOM fornecidos
  * @param {object} params
  * @param {object} params.elements - Referências dos elementos DOM
@@ -66,19 +80,24 @@ export function formatWhatsAppText(text) {
  * @param {HTMLElement} [params.elements.buttonsEl]
  * @param {object|null} params.data - Dados da mensagem (template ou passo de fluxo)
  * @param {Record<string, string>} [params.values={}] - Variáveis para interpolação
+ * @param {string|null} [params.headerImageSrc=null] - Imagem real (data URL ou HTTPS) para cabeçalho IMAGE
  * @param {string} [params.emptyBodyMessage="Selecione um item para visualizar."]
  */
 export function renderWhatsAppBubble({
   elements,
   data,
   values = {},
+  headerImageSrc = null,
   emptyBodyMessage = "Selecione um item para visualizar o conteúdo.",
 }) {
   const { headerEl, bodyEl, footerEl, buttonsEl } = elements || {};
   if (!bodyEl) return;
 
   if (!data) {
-    if (headerEl) headerEl.style.display = "none";
+    if (headerEl) {
+      headerEl.style.display = "none";
+      headerEl.textContent = "";
+    }
     bodyEl.textContent = emptyBodyMessage;
     if (footerEl) footerEl.style.display = "none";
     if (buttonsEl) buttonsEl.innerHTML = "";
@@ -86,6 +105,7 @@ export function renderWhatsAppBubble({
   }
 
   // 1. Extração normalizada de propriedades (suporta tanto Templates Meta quanto Nós do Flow Builder)
+  let headerFormat = "NONE";
   let headerText = "";
   let bodyText = "";
   let footerText = "";
@@ -95,16 +115,20 @@ export function renderWhatsAppBubble({
   // Formato Template Meta (components array ou components object)
   if (data.components) {
     if (Array.isArray(data.components)) {
-      const headerComp = data.components.find((c) => c.type === "HEADER");
-      const bodyComp = data.components.find((c) => c.type === "BODY");
-      const footerComp = data.components.find((c) => c.type === "FOOTER");
-      const buttonsComp = data.components.find((c) => c.type === "BUTTONS");
+      const headerComp = data.components.find((c) => String(c.type || "").toUpperCase() === "HEADER");
+      const bodyComp = data.components.find((c) => String(c.type || "").toUpperCase() === "BODY");
+      const footerComp = data.components.find((c) => String(c.type || "").toUpperCase() === "FOOTER");
+      const buttonsComp = data.components.find((c) => String(c.type || "").toUpperCase() === "BUTTONS");
 
+      headerFormat = String(headerComp?.format || (headerComp?.text ? "TEXT" : "NONE")).toUpperCase();
       headerText = headerComp?.text || "";
       bodyText = bodyComp?.text || "";
       footerText = footerComp?.text || "";
       buttons = buttonsComp?.buttons || [];
     } else if (typeof data.components === "object") {
+      headerFormat = String(
+        data.components.header?.format || (data.components.header?.text ? "TEXT" : "NONE")
+      ).toUpperCase();
       headerText = data.components.header?.text || "";
       bodyText = data.components.body?.text || "";
       footerText = data.components.footer?.text || "";
@@ -113,6 +137,7 @@ export function renderWhatsAppBubble({
   } else {
     // Formato Passo do Flow Builder
     headerText = data.header || "";
+    headerFormat = headerText ? "TEXT" : "NONE";
     bodyText = data.body || "";
     footerText = data.footer || "";
     buttons = data.buttons || [];
@@ -121,9 +146,36 @@ export function renderWhatsAppBubble({
     }
   }
 
-  // 2. Cabeçalho
+  // 2. Cabeçalho (Imagem real, Placeholder de Mídia ou Texto)
   if (headerEl) {
-    if (headerText) {
+    headerEl.textContent = "";
+    headerEl.classList.remove("has-media");
+
+    if (headerFormat === "IMAGE") {
+      headerEl.style.display = "block";
+      headerEl.classList.add("has-media");
+
+      if (isSafePreviewImageSrc(headerImageSrc)) {
+        const img = document.createElement("img");
+        img.className = "wa-bubble-header-image";
+        img.src = headerImageSrc.trim();
+        img.alt = "Imagem do cabeçalho";
+        headerEl.appendChild(img);
+      } else {
+        const placeholder = document.createElement("div");
+        placeholder.className = "wa-bubble-media-placeholder";
+        placeholder.textContent = "🖼️ Imagem do Cabeçalho (Foto do Grupo / Banner)";
+        headerEl.appendChild(placeholder);
+      }
+    } else if (headerFormat === "VIDEO" || headerFormat === "DOCUMENT") {
+      headerEl.style.display = "block";
+      headerEl.classList.add("has-media");
+      const placeholder = document.createElement("div");
+      placeholder.className = "wa-bubble-media-placeholder";
+      placeholder.textContent =
+        headerFormat === "VIDEO" ? "🎥 Vídeo de Cabeçalho" : "📄 Documento / PDF de Cabeçalho";
+      headerEl.appendChild(placeholder);
+    } else if (headerText) {
       headerEl.style.display = "block";
       headerEl.textContent = headerText;
     } else {
@@ -163,8 +215,17 @@ export function renderWhatsAppBubble({
     } else if (Array.isArray(buttons) && buttons.length > 0) {
       buttons.forEach((b) => {
         const btnDiv = document.createElement("div");
-        btnDiv.className = "wa-btn";
-        btnDiv.textContent = b.title || b.text || "Botão";
+        const btnType = String(b.type || "").toUpperCase();
+        btnDiv.className = `wa-btn${btnType === "URL" ? " wa-btn-url" : ""}`;
+        const label = b.title || b.text || "Botão";
+        if (btnType === "URL") {
+          btnDiv.textContent = `↗ ${label}`;
+          if (b.url) btnDiv.title = b.url;
+        } else if (btnType === "PHONE_NUMBER") {
+          btnDiv.textContent = `📞 ${label}`;
+        } else {
+          btnDiv.textContent = label;
+        }
         buttonsEl.appendChild(btnDiv);
       });
     }

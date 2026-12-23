@@ -59,6 +59,62 @@
               <div id="bc-template-vars-list" style="margin-top: 8px; display: flex; flex-direction: column; gap: 6px;"></div>
             </div>
           </div>
+
+          <!-- Configuração de Imagem do Cabeçalho da Campanha (exibido quando template usa HEADER: IMAGE) -->
+          <div class="card bc-campaign-extra-card" id="bc-campaign-header-media-card" style="display: none; margin-bottom: 20px;">
+            <h4 class="bc-extra-card-title">🖼️ Imagem do Cabeçalho da Campanha</h4>
+            <p class="bc-extra-card-subtitle">
+              Esta imagem será exibida no topo do balão no WhatsApp (enviada 1x para a Meta Media API e reutilizada em todo o disparo).
+            </p>
+
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label for="bc-group-link-fetch-input" style="font-size: 12px;">🔗 Puxar Foto (e Link) de um Grupo WhatsApp:</label>
+              <div class="bc-inline-action-row">
+                <input
+                  type="text"
+                  id="bc-group-link-fetch-input"
+                  class="form-control"
+                  placeholder="Cole https://chat.whatsapp.com/..."
+                >
+                <button type="button" class="btn btn-secondary btn-sm" id="bc-btn-fetch-group-media">
+                  🔍 Carregar Grupo
+                </button>
+              </div>
+              <span id="bc-group-fetch-status" class="bc-extra-hint">
+                Puxa automaticamente a foto oficial do grupo e já preenche o botão dinâmico abaixo (se houver).
+              </span>
+            </div>
+
+            <div class="bc-image-picker-row">
+              <input type="file" id="bc-header-image-file" accept="image/jpeg,image/png" style="display: none;">
+              <button type="button" class="btn btn-secondary btn-sm" id="bc-btn-pick-header-image">
+                📁 Escolher Banner / Foto (JPG ou PNG)
+              </button>
+              <button type="button" class="btn btn-danger btn-sm" id="bc-btn-clear-header-image" style="display: none;">
+                🗑️ Remover
+              </button>
+              <span id="bc-header-image-filename" class="bc-extra-filename">Nenhuma imagem carregada</span>
+            </div>
+
+            <div class="form-group" style="margin-top: 10px; margin-bottom: 0;">
+              <label for="bc-header-image-url-input" style="font-size: 11px; color: var(--text-dim);">Ou informe uma URL pública HTTPS da imagem:</label>
+              <input
+                type="text"
+                id="bc-header-image-url-input"
+                class="form-control"
+                placeholder="https://seusite.com/banner-evento.jpg"
+              >
+            </div>
+          </div>
+
+          <!-- Configuração de Botões URL Dinâmicos da Campanha (ex: https://chat.whatsapp.com/{{1}}) -->
+          <div class="card bc-campaign-extra-card" id="bc-campaign-button-params-card" style="display: none; margin-bottom: 20px;">
+            <h4 class="bc-extra-card-title">🔗 Link do Botão da Campanha</h4>
+            <p class="bc-extra-card-subtitle">
+              Este template possui botão com link dinâmico (<code>{{1}}</code>). Cole o link completo do grupo ou apenas o código — o sistema extrai o sufixo automaticamente.
+            </p>
+            <div id="bc-dynamic-buttons-inputs" style="display: flex; flex-direction: column; gap: 12px; margin-top: 10px;"></div>
+          </div>
         </div>
 
         <!-- Pré-visualização WhatsApp -->

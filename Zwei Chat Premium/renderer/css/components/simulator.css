@@ -86,6 +86,36 @@
   font-size: 13px;
 }
 
+.wa-bubble-header.has-media {
+  margin: -4px -6px 10px -6px;
+}
+
+.wa-bubble-header-image {
+  display: block;
+  width: 100%;
+  max-height: 190px;
+  object-fit: cover;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.wa-bubble-media-placeholder {
+  background: rgba(83, 189, 235, 0.1);
+  border: 1px dashed rgba(83, 189, 235, 0.35);
+  border-radius: 8px;
+  padding: 26px 12px;
+  text-align: center;
+  color: #53bdeb;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.wa-btn-url {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  color: #53bdeb;
+  letter-spacing: 0.1px;
+}
+
 .wa-bubble-body,
 .wa-bubble-header,
 .wa-bubble-footer {
