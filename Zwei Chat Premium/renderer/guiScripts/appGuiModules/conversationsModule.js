@@ -10,6 +10,19 @@ let selectedPhone = null;
 let currentFilter = "all";
 let searchTerm = "";
 let apiInstance = null;
+let windowRefreshTimer = null;
+
+/**
+ * Mantém o contador da janela de 24h atualizado enquanto uma conversa está aberta
+ */
+function ensureWindowRefreshTimer() {
+  if (windowRefreshTimer) return;
+  windowRefreshTimer = setInterval(() => {
+    if (selectedPhone && apiInstance) {
+      refreshActiveWindowStatus(selectedPhone);
+    }
+  }, 60 * 1000);
+}
 
 /**
  * Formata telefone para exibição amigável
@@ -320,6 +333,7 @@ export async function selectConversation(phone) {
 
   // 3. Checagem da Janela de 24 Horas da Meta
   await refreshActiveWindowStatus(phone);
+  ensureWindowRefreshTimer();
 
   // 4. Renderiza histórico de mensagens
   renderMessagesHistory(conv.messages || []);
@@ -361,7 +375,24 @@ async function refreshActiveWindowStatus(phone) {
       if (textEl) {
         textEl.textContent = winStatus.formattedStatus || "Janela de 24h expirada";
       }
-      if (alertEl) alertEl.style.display = "flex";
+      if (alertEl) {
+        const strongEl = alertEl.querySelector(".alert-content strong");
+        const spanEl = alertEl.querySelector(".alert-content span");
+        if (winStatus.hasInboundHistory === false) {
+          if (strongEl) strongEl.textContent = "Aguardando primeira mensagem do cliente (janela fechada).";
+          if (spanEl) {
+            spanEl.textContent =
+              'A janela de 24 horas da Meta só abre após o contato enviar uma mensagem. Para iniciar a conversa, envie um Template aprovado na aba "Disparador".';
+          }
+        } else {
+          if (strongEl) strongEl.textContent = "Janela de 24 horas expirada para este contato.";
+          if (spanEl) {
+            spanEl.textContent =
+              'A Meta bloqueia mensagens de texto livre fora da janela. Para reiniciar o contato, envie um Template aprovado na aba "Disparador".';
+          }
+        }
+        alertEl.style.display = "flex";
+      }
       // Não desabilita o input completamente, mas exibe aviso
     }
   } catch (err) {
@@ -485,17 +516,19 @@ async function handleSendMessage() {
   if (!text) return;
 
   // Validação prévia da Janela de 24 horas
+  let forceSend = false;
   try {
     const winStatus = await apiInstance.check24hWindow(selectedPhone);
     if (winStatus.isExpired) {
       const confirmed = await customConfirm(
-        "A janela de atendimento de 24 horas da Meta para este contato está expirada. A Meta costuma recusar mensagens livres fora da janela. Deseja tentar o envio mesmo assim?",
+        "A janela de atendimento de 24 horas da Meta para este contato aparece como fechada/expirada localmente. A Meta costuma recusar mensagens livres fora da janela. Deseja tentar o envio mesmo assim?",
         "Janela de 24 Horas Expirada",
         "Tentar Enviar",
         "Cancelar",
         "btn-warning"
       );
       if (!confirmed) return;
+      forceSend = true;
     }
   } catch (_e) {}
 
@@ -505,7 +538,7 @@ async function handleSendMessage() {
   }
 
   try {
-    const res = await apiInstance.sendManualMessage(selectedPhone, text);
+    const res = await apiInstance.sendManualMessage(selectedPhone, text, { force: forceSend });
 
     if (res && res.success) {
       input.value = "";
@@ -515,7 +548,10 @@ async function handleSendMessage() {
       await selectConversation(selectedPhone);
       await loadConversationsList(apiInstance);
     } else {
-      await customAlert(res.error || "Não foi possível enviar a mensagem pela Meta API.", "Erro no Envio");
+      if (res && res.windowExpired) {
+        await refreshActiveWindowStatus(selectedPhone);
+      }
+      await customAlert(res?.error || "Não foi possível enviar a mensagem pela Meta API.", "Erro no Envio");
     }
   } catch (err) {
     console.error("Erro ao enviar mensagem manual:", err);
@@ -696,6 +732,8 @@ export function initConversations(api) {
         }
 
         renderMessagesHistory(updatedConv.messages || []);
+        // Atualiza badge/alerta da janela de 24h em tempo real (ex: cliente acabou de responder)
+        refreshActiveWindowStatus(selectedPhone);
       }
     });
   }

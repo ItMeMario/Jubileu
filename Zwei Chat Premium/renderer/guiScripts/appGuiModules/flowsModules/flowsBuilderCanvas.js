@@ -181,12 +181,20 @@ export function renderBuilderSteps() {
         </div>
       `;
     } else if (step.type === "text") {
+      const isPreviewEnabled = step.previewUrl !== false;
       contentEditorHtml = `
         ${variableBoxHtml}
         <div class="form-group" style="margin-bottom: 10px;">
           <label style="font-size: 11px;">Mensagem de Texto:</label>
           <textarea class="form-control step-body-input" rows="3" placeholder="Digite a resposta que o bot enviará...">${escapeHtml(step.body || "")}</textarea>
           ${varChipsHtml}
+        </div>
+        <div class="step-preview-toggle-box">
+          <label class="step-preview-toggle-label">
+            <input type="checkbox" class="step-preview-url-checkbox" ${isPreviewEnabled ? "checked" : ""}>
+            <span>🔗 Exibir pré-visualização de link (ex: convite de grupo do WhatsApp)</span>
+          </label>
+          <small class="step-preview-toggle-hint">Ativa automaticamente o card de prévia para a primeira URL https://... no texto.</small>
         </div>
         <div class="form-group">
           <label style="font-size: 11px;">Próximo Passo Automático:</label>
@@ -325,6 +333,14 @@ export function bindBuilderStepEvents() {
     if (nextDestSelect) {
       nextDestSelect.addEventListener("change", (e) => {
         step.nextStepId = e.target.value || null;
+      });
+    }
+
+    // Toggle de pré-visualização de link (Texto)
+    const previewUrlCheckbox = $(".step-preview-url-checkbox", card);
+    if (previewUrlCheckbox) {
+      previewUrlCheckbox.addEventListener("change", (e) => {
+        step.previewUrl = Boolean(e.target.checked);
       });
     }
 

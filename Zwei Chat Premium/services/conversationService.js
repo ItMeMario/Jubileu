@@ -7,7 +7,7 @@ const fs = require("fs");
 const path = require("path");
 const { storagePaths } = require("./storagePaths");
 const { normalizePhoneNumber } = require("../client/metaApiClient");
-const { window24hService } = require("./window24hService");
+const { window24hService, normalizeTimestampMs } = require("./window24hService");
 const { syncService } = require("./syncService");
 
 // Limite máximo de mensagens no histórico por contato para evitar consumo excessivo de memória
@@ -60,16 +60,20 @@ class LocalConversationStore {
 }
 
 class ConversationService extends EventEmitter {
-  constructor() {
+  constructor(options = {}) {
     super();
-    this.filePath = storagePaths.getDataPath("conversations.json");
+    this._customFilePath = options.filePath || null;
+    this._windowService = options.windowService || window24hService;
+    this.filePath = this._customFilePath || storagePaths.getDataPath("conversations.json");
     this.store = new LocalConversationStore(this.filePath);
     // Mapa em memória: contactPhone => Conversation
     this.conversations = new Map();
     this.isListening = false;
 
     this.loadConversations();
-    this.bindInboundEvents();
+    if (options.bindSync !== false) {
+      this.bindInboundEvents();
+    }
   }
 
   /**
@@ -92,7 +96,33 @@ class ConversationService extends EventEmitter {
   }
 
   /**
-   * Carrega as conversas do armazenamento local
+   * Extrai o timestamp mais recente de mensagem inbound de uma conversa
+   * @private
+   * @param {object} conv
+   * @returns {number|null}
+   */
+  _extractLatestInboundTimestamp(conv) {
+    if (!conv || typeof conv !== "object") return null;
+
+    let latest = normalizeTimestampMs(conv.lastInboundTimestamp) || 0;
+
+    if (Array.isArray(conv.messages)) {
+      for (const msg of conv.messages) {
+        if (!msg || typeof msg !== "object") continue;
+        if (msg.direction === "inbound" || msg.sender === "client") {
+          const ts = normalizeTimestampMs(msg.timestamp);
+          if (ts && ts > latest) {
+            latest = ts;
+          }
+        }
+      }
+    }
+
+    return latest > 0 ? latest : null;
+  }
+
+  /**
+   * Carrega as conversas do armazenamento local e reidrata automaticamente a janela de 24h
    */
   loadConversations() {
     const rawData = this.store.load();
@@ -101,23 +131,50 @@ class ConversationService extends EventEmitter {
     if (rawData && typeof rawData === "object") {
       for (const [phone, conv] of Object.entries(rawData)) {
         if (conv && conv.contactPhone) {
-          this.conversations.set(conv.contactPhone, {
-            contactPhone: conv.contactPhone,
-            contactName: conv.contactName || conv.contactPhone,
+          const normalizedPhone = normalizePhoneNumber(conv.contactPhone || phone) || conv.contactPhone;
+          const messages = Array.isArray(conv.messages) ? conv.messages : [];
+          const lastInboundTimestamp = this._extractLatestInboundTimestamp(conv);
+
+          this.conversations.set(normalizedPhone, {
+            contactPhone: normalizedPhone,
+            contactName: conv.contactName || normalizedPhone,
             isBotActive: conv.isBotActive !== false, // Padrão: bot ativo
             lastSender: conv.lastSender || "client", // "client" | "bot" | "operator"
             lastMessage: conv.lastMessage || "",
             lastMessageType: conv.lastMessageType || "text",
             lastInteractionTimestamp: conv.lastInteractionTimestamp || Date.now(),
+            lastInboundTimestamp,
             unreadCount: Number(conv.unreadCount) || 0,
             assumedAt: conv.assumedAt || null,
-            messages: Array.isArray(conv.messages) ? conv.messages : [],
+            messages,
           });
         }
       }
     }
 
+    // Reidrata automaticamente a janela de 24h a partir das mensagens inbound salvas
+    if (this._windowService && typeof this._windowService.rehydrateFromConversations === "function") {
+      const rehydrated = this._windowService.rehydrateFromConversations(this.conversations.values());
+      if (rehydrated.updatedCount > 0) {
+        console.log(
+          `⏱️ ConversationService: ${rehydrated.updatedCount} janela(s) de 24h reidratada(s) do histórico local.`
+        );
+      }
+    }
+
     console.log(`💬 ConversationService: ${this.conversations.size} conversas carregadas.`);
+  }
+
+  /**
+   * Re-resolve o caminho de persistência pós-app.whenReady() e recarrega conversas + janelas de 24h
+   */
+  reloadFromDisk() {
+    if (!this._customFilePath) {
+      this.filePath = storagePaths.getDataPath("conversations.json");
+      this.store = new LocalConversationStore(this.filePath);
+    }
+    this.loadConversations();
+    return this.conversations.size;
   }
 
   /**
@@ -171,6 +228,7 @@ class ConversationService extends EventEmitter {
         lastMessage: "",
         lastMessageType: "text",
         lastInteractionTimestamp: Date.now(),
+        lastInboundTimestamp: null,
         unreadCount: 0,
         assumedAt: null,
         messages: [],
@@ -193,7 +251,7 @@ class ConversationService extends EventEmitter {
 
     const senderName = msg.senderName || phone;
     const bodyText = msg.body || (msg.type ? `[${msg.type}]` : "[Mensagem]");
-    const timestamp = msg.timestamp || Date.now();
+    const timestamp = normalizeTimestampMs(msg.timestamp) || Date.now();
 
     const conv = this._getOrCreateConversation(phone, senderName);
 
@@ -203,7 +261,13 @@ class ConversationService extends EventEmitter {
     conv.lastMessage = bodyText;
     conv.lastMessageType = msg.type || "text";
     conv.lastInteractionTimestamp = timestamp;
+    conv.lastInboundTimestamp = Math.max(conv.lastInboundTimestamp || 0, timestamp);
     conv.unreadCount = (conv.unreadCount || 0) + 1;
+
+    // Garante sincronia imediata e persistente da janela de 24h para este contato
+    if (this._windowService && typeof this._windowService.recordInboundInteraction === "function") {
+      this._windowService.recordInboundInteraction(phone, timestamp);
+    }
 
     // Adiciona ao histórico de mensagens
     const messageEntry = {
@@ -339,13 +403,14 @@ class ConversationService extends EventEmitter {
   }
 
   /**
-   * Envia uma mensagem manual de operador com validação rigorosa da janela de 24h
-   * e pausa automática do robô para este contato
+   * Envia uma mensagem manual de operador com validação da janela de 24h
+   * e pausa automática do robô para este contato após confirmação da Meta.
    * @param {string} contactPhone
    * @param {string} text
-   * @returns {Promise<{ success: boolean, messageId?: string, error?: string }>}
+   * @param {{ force?: boolean, previewUrl?: boolean|"auto" }} [options={}]
+   * @returns {Promise<{ success: boolean, messageId?: string, error?: string, code?: number|null, windowExpired?: boolean }>}
    */
-  async sendManualMessage(contactPhone, text) {
+  async sendManualMessage(contactPhone, text, options = {}) {
     const phone = normalizePhoneNumber(contactPhone);
     if (!phone) {
       return { success: false, error: "Número de telefone destinatário inválido." };
@@ -356,24 +421,39 @@ class ConversationService extends EventEmitter {
       return { success: false, error: "O texto da mensagem não pode estar vazio." };
     }
 
-    // 1. Validação obrigatória da Política de Atendimento de 24 Horas da Meta
-    const windowStatus = window24hService.checkWindow(phone);
-    if (windowStatus.isExpired) {
-      return {
-        success: false,
-        error:
-          "Janela de atendimento de 24 horas expirada. A Meta WhatsApp Cloud API proíbe mensagens de formato livre fora da janela. Utilize um Message Template aprovado.",
-        windowExpired: true,
-      };
+    const force = Boolean(options && options.force);
+    const previewUrlOption = options && options.previewUrl !== undefined ? options.previewUrl : "auto";
+
+    // 1. Validação da Política de Atendimento de 24 Horas da Meta (pode ser forçada pelo operador após confirmação)
+    if (!force && this._windowService && typeof this._windowService.checkWindow === "function") {
+      const windowStatus = this._windowService.checkWindow(phone);
+      if (windowStatus.isExpired) {
+        return {
+          success: false,
+          error:
+            "Janela de atendimento de 24 horas expirada. A Meta WhatsApp Cloud API proíbe mensagens de formato livre fora da janela. Utilize um Message Template aprovado.",
+          windowExpired: true,
+        };
+      }
     }
 
-    // 2. Assume automaticamente a conversa se ainda estiver com o bot ativo
-    this.takeoverConversation(phone);
-
-    // 3. Dispara a mensagem via Meta Cloud API Oficial
+    // 2. Dispara a mensagem via Meta Cloud API Oficial (com preview automático para links)
     try {
       const { metaApiClient } = require("../client/metaApiClient");
-      const sendResult = await metaApiClient.sendTextMessage(phone, cleanText);
+      const sendResult = await metaApiClient.sendTextMessage(phone, cleanText, previewUrlOption);
+
+      if (!sendResult || !sendResult.success) {
+        const errorCode = sendResult?.code || null;
+        return {
+          success: false,
+          error: sendResult?.error || "Falha ao enviar mensagem pela Meta API.",
+          code: errorCode,
+          windowExpired: errorCode === 131047,
+        };
+      }
+
+      // 3. Assume automaticamente a conversa somente após confirmação de envio pela Meta
+      this.takeoverConversation(phone);
 
       const timestamp = Date.now();
       const conv = this._getOrCreateConversation(phone);

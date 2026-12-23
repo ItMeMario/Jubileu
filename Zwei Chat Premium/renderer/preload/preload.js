@@ -91,7 +91,12 @@ contextBridge.exposeInMainWorld("zweiPremiumApi", {
   getConversationByPhone: (phone) => ipcRenderer.invoke("conversations:get-by-phone", phone),
   takeoverConversation: (phone) => ipcRenderer.invoke("conversations:takeover", phone),
   activateBotForContact: (phone) => ipcRenderer.invoke("conversations:activate-bot", phone),
-  sendManualMessage: (phone, text) => ipcRenderer.invoke("conversations:send-manual-message", { phone, text }),
+  sendManualMessage: (phone, text, options = {}) =>
+    ipcRenderer.invoke("conversations:send-manual-message", {
+      phone,
+      text,
+      ...(options && typeof options === "object" ? options : {}),
+    }),
   markConversationAsRead: (phone) => ipcRenderer.invoke("conversations:mark-as-read", phone),
   clearConversations: () => ipcRenderer.invoke("conversations:clear"),
   getGatewayStatus: () => ipcRenderer.invoke("gateway:get-status"),

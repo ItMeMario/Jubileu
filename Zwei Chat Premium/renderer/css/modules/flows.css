@@ -375,3 +375,38 @@
   color: #fff;
   max-width: 160px;
 }
+
+.step-preview-toggle-box {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: rgba(37, 211, 102, 0.06);
+  border: 1px solid rgba(37, 211, 102, 0.2);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.step-preview-toggle-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e6edf3;
+  cursor: pointer;
+  margin: 0;
+}
+
+.step-preview-toggle-label input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.step-preview-toggle-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding-left: 23px;
+}

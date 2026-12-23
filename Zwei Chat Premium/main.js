@@ -584,8 +584,11 @@ function registerIpcHandlers() {
     return conversationService.activateBotForContact(phone);
   });
 
-  ipcMain.handle("conversations:send-manual-message", async (_event, { phone, text } = {}) => {
-    return await conversationService.sendManualMessage(phone, text);
+  ipcMain.handle("conversations:send-manual-message", async (_event, { phone, text, force, previewUrl } = {}) => {
+    return await conversationService.sendManualMessage(phone, text, {
+      force: Boolean(force),
+      previewUrl,
+    });
   });
 
   ipcMain.handle("conversations:mark-as-read", (_event, phone) => {
@@ -762,6 +765,13 @@ app.whenReady().then(async () => {
     const reloadInfo = metaConfig.reloadFromDisk();
     log.info(
       `🔐 Credenciais carregadas pós-ready: hasCredentials=${reloadInfo.hasCredentials}, restoredFromBackup=${reloadInfo.restoredFromBackup}, envPath=${reloadInfo.envPath}`
+    );
+
+    // Recarrega janelas de 24h e histórico de conversas do diretório definitivo (AppData/data)
+    const loadedWindows = window24hService.reloadFromDisk();
+    const loadedConversations = conversationService.reloadFromDisk();
+    log.info(
+      `⏱️ Persistência local pós-ready: ${loadedConversations} conversa(s), ${window24hService.windows.size} janela(s) de 24h (${loadedWindows} em disco).`
     );
   } catch (cfgErr) {
     log.error("⚠️ Erro ao recarregar credenciais salvas pós-ready:", cfgErr.message);

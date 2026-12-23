@@ -18,6 +18,61 @@ function normalizePhoneNumber(phone) {
 }
 
 /**
+ * Verifica se o texto contém ao menos uma URL HTTP/HTTPS válida para pré-visualização da Meta
+ * @param {string} text
+ * @returns {boolean}
+ */
+function containsHttpUrl(text) {
+  if (!text || typeof text !== "string") return false;
+  return /https?:\/\/[^\s<>()]+/i.test(text);
+}
+
+/**
+ * Garante protocolo https:// em links colados sem esquema (ex: chat.whatsapp.com/ABC -> https://chat.whatsapp.com/ABC).
+ * Preserva integralmente links que já possuem http:// ou https:// (incluindo query params).
+ * @param {string} link
+ * @returns {string}
+ */
+function ensureUrlProtocol(link) {
+  if (!link || typeof link !== "string") return "";
+  const trimmed = link.trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^(?:www\.|chat\.whatsapp\.com\/|wa\.me\/)/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
+/**
+ * Normaliza no corpo da mensagem URLs de convite do WhatsApp (chat.whatsapp.com/... ou wa.me/...)
+ * coladas sem protocolo https:// para que a Meta Cloud API consiga gerar o card de pré-visualização.
+ * @param {string} text
+ * @returns {string}
+ */
+function normalizeTextLinksForPreview(text) {
+  if (!text || typeof text !== "string") return "";
+  return text.replace(
+    /(https?:\/\/)?\b((?:chat\.whatsapp\.com|wa\.me)\/[^\s<)]+)/gi,
+    (match, proto, domainPath) => (proto ? match : `https://${domainPath}`)
+  );
+}
+
+/**
+ * Resolve o valor booleano final de preview_url para a Meta Cloud API.
+ * - true / false explícitos são respeitados.
+ * - "auto" / undefined / null ativa automaticamente quando o texto contém URL http(s)://.
+ * @param {string} text
+ * @param {boolean|"auto"|null|undefined} [previewUrlOption="auto"]
+ * @returns {boolean}
+ */
+function shouldEnablePreviewUrl(text, previewUrlOption = "auto") {
+  if (previewUrlOption === true) return true;
+  if (previewUrlOption === false) return false;
+  return containsHttpUrl(text);
+}
+
+/**
  * Mapeia e traduz códigos de erro frequentes da Meta Graph API para mensagens amigáveis
  * @param {object} errorResponse
  * @returns {string} Mensagem detalhada em português
@@ -894,9 +949,13 @@ class MetaApiClient {
    * Envia uma mensagem de texto simples (dentro da janela de 24h)
    * @param {string} to - Número do destinatário
    * @param {string} text - Conteúdo do texto
-   * @param {boolean} previewUrl - Se true, gera prévia de links na mensagem
+   * @param {boolean|"auto"} [previewUrl="auto"] - "auto" habilita prévia automaticamente se houver URL http(s)://; true/false força o valor
    */
-  async sendTextMessage(to, text, previewUrl = false) {
+  async sendTextMessage(to, text, previewUrl = "auto") {
+    const rawBody = String(text || "");
+    const normalizedBody = previewUrl === false ? rawBody : normalizeTextLinksForPreview(rawBody);
+    const enablePreview = shouldEnablePreviewUrl(normalizedBody, previewUrl);
+
     const endpoint = this.config.getMessagesEndpoint();
     const payload = {
       messaging_product: "whatsapp",
@@ -904,8 +963,8 @@ class MetaApiClient {
       to: normalizePhoneNumber(to),
       type: "text",
       text: {
-        preview_url: Boolean(previewUrl),
-        body: String(text || ""),
+        preview_url: enablePreview,
+        body: normalizedBody,
       },
     };
 
@@ -2001,6 +2060,10 @@ module.exports = {
   MetaApiClient,
   metaApiClient,
   normalizePhoneNumber,
+  containsHttpUrl,
+  ensureUrlProtocol,
+  normalizeTextLinksForPreview,
+  shouldEnablePreviewUrl,
   parseMetaErrorMessage,
   isDeletedPhoneMetaError,
   PAYMENT_HEALTH_ERROR_CODES,

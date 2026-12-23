@@ -1,7 +1,7 @@
 // client/flowExecutor.js
 // Motor de Execução de Fluxos Interativos e Chatbot para Meta WhatsApp Cloud API
 
-const { metaApiClient, normalizePhoneNumber } = require("./metaApiClient");
+const { metaApiClient, normalizePhoneNumber, ensureUrlProtocol } = require("./metaApiClient");
 const { flowService } = require("../services/flowService");
 const { window24hService } = require("../services/window24hService");
 const { antiLoopService } = require("../services/antiLoopService");
@@ -280,9 +280,10 @@ class FlowExecutor {
     };
 
     if (itemLink) {
-      variables.link = itemLink;
-      variables[`${cleanVarName}_link`] = itemLink;
-      variables[`${rawVarName}_link`] = itemLink;
+      const normalizedLink = ensureUrlProtocol(itemLink);
+      variables.link = normalizedLink;
+      variables[`${cleanVarName}_link`] = normalizedLink;
+      variables[`${rawVarName}_link`] = normalizedLink;
     }
 
     if (itemVarName) {
@@ -454,9 +455,15 @@ class FlowExecutor {
         }
 
         case "text":
-        default:
-          sendResult = await metaApiClient.sendTextMessage(contactPhone, interpolatedBody);
+        default: {
+          const previewOption = step.previewUrl === false ? false : "auto";
+          sendResult = await metaApiClient.sendTextMessage(
+            contactPhone,
+            interpolatedBody,
+            previewOption
+          );
           break;
+        }
       }
 
       // Registra mensagem enviada pelo robô na conversa local
